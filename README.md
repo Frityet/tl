@@ -112,7 +112,7 @@ LSP features can be disabled per project in `tlconfig.lua`:
 return {
    lsp = {
       inlay_hints = false,
-      -- Coalesce edits for up to this many milliseconds per batch (default: 35).
+      -- Coalesce pushed diagnostics for up to this many milliseconds per batch (default: 35).
       diagnostics_debounce_ms = 35,
       -- Enable workspace diagnostic requests (default: true).
       workspace_diagnostics = true,
@@ -131,6 +131,7 @@ The available switches are `diagnostics`, `completion`, `hover`, `definitions`,
 `workspace_index`, and `cache`. All default to enabled.
 Set `workspace_diagnostics = false` to disable advertising workspace diagnostic
 requests. These requests cover documents currently known to the server.
+Editors that support pulling diagnostics choose when to request them.
 
 `tl` also supports some [compiler options](https://teal-language.org/book/latest/compiler_options.html).
 These can either be specified on the command line or inside a tlconfig.lua file at the root of your project.

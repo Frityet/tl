@@ -24,7 +24,7 @@ function lsp.exchange(finally, messages)
    local process = io.popen(util.tl_cmd('lsp', '--stdio') .. '< ' .. string.format('%q', input) .. ' 2>&1', 'r')
    local output = process:read('*a')
    util.assert_popen_close(0, process:close())
-   local responses, notifications = {}, {}
+   local responses, notifications, requests = {}, {}, {}
    local position = 1
    while position <= #output do
       local start, _, length, body_start = output:find('Content%-Length: (%d+)\r\n\r\n()', position)
@@ -34,10 +34,11 @@ function lsp.exchange(finally, messages)
       local message, _, err = json.decode(body)
       assert.is_nil(err, body)
       assert.is_nil(message.error, body)
-      if message.id then responses[message.id] = message.result
+      if message.id and message.method then requests[#requests + 1] = message
+      elseif message.id then responses[message.id] = message.result
       else notifications[#notifications + 1] = message end
    end
-   return responses, notifications
+   return responses, notifications, requests
 end
 
 return lsp

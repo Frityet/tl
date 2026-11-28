@@ -119,7 +119,8 @@ print(inferred)
          local document = lsp.document(finally, 'local marker = 11\nprint(marker)')
          local responses = lsp.exchange(finally, {
             {jsonrpc = '2.0', id = 1, method = 'initialize',
-               params = {rootUri = 'file://' .. require('lfs').currentdir()}},
+               params = {rootUri = 'file://' .. require('lfs').currentdir(),
+                  capabilities = {textDocument = {diagnostic = {}}}}},
             {jsonrpc = '2.0', method = 'textDocument/didOpen', params = {textDocument = document}},
             {jsonrpc = '2.0', method = 'textDocument/didChange', params = {
                textDocument = {uri = document.uri, version = 2},
@@ -152,7 +153,8 @@ print(inferred)
          local document = lsp.document(finally, 'print(workspace_only)')
          local responses = lsp.exchange(finally, {
             {jsonrpc = '2.0', id = 1, method = 'initialize',
-               params = {rootUri = 'file://' .. lfs.currentdir()}},
+               params = {rootUri = 'file://' .. lfs.currentdir(),
+                  capabilities = {textDocument = {diagnostic = {}}}}},
             {jsonrpc = '2.0', id = 2, method = 'workspace/symbol', params = {query = 'workspace_only'}},
             {jsonrpc = '2.0', method = 'textDocument/didOpen', params = {textDocument = document}},
             {jsonrpc = '2.0', id = 3, method = 'textDocument/diagnostic',

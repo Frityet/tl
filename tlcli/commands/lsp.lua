@@ -611,6 +611,9 @@ local COMPLETION_KEYWORDS = {
 
 
 
+
+
+
 local ensure_workspace_index
 local document_for
 
@@ -1143,13 +1146,24 @@ local function analyze_document(server, document)
    return document
 end
 
+local function pushes_diagnostics(server)
+   return not server.pull_diagnostics and lsp_enabled(server, "diagnostics")
+end
+
 local function publish_diagnostics(server, document)
+   if not pushes_diagnostics(server) then return end
    analyze_document(server, document)
    notification("textDocument/publishDiagnostics", {
       uri = document.uri,
       version = document.version,
       diagnostics = document.diagnostics,
    })
+end
+
+local function refresh_diagnostics(server)
+   if not (server.pull_diagnostics and server.diagnostic_refresh_supported and lsp_enabled(server, "diagnostics")) then return end
+   server.next_request_id = server.next_request_id + 1
+   write_message({ jsonrpc = "2.0", id = "teal/" .. server.next_request_id, method = "workspace/diagnostic/refresh" })
 end
 
 local function flush_pending_diagnostics(server)
@@ -1167,6 +1181,7 @@ local function diagnostics_delay(server)
 end
 
 local function schedule_diagnostics(server, document)
+   if not pushes_diagnostics(server) then return end
    if not next(server.pending_diagnostics) then
       local now = monotonic_ms()
       server.diagnostics_due = now and now + diagnostics_delay(server)
@@ -2479,7 +2494,7 @@ local function server_capabilities(server)
    if lsp_enabled(server, "type_hierarchy") then capabilities.typeHierarchyProvider = true end
    if lsp_enabled(server, "document_colors") then capabilities.colorProvider = true end
    if lsp_enabled(server, "monikers") then capabilities.monikerProvider = true end
-   if lsp_enabled(server, "diagnostics") then
+   if server.pull_diagnostics and lsp_enabled(server, "diagnostics") then
       capabilities.diagnosticProvider = {
          identifier = "teal",
          interFileDependencies = true,
@@ -2624,6 +2639,7 @@ local function handle_notification(server, method, params)
             server.documents[uri] = nil
          end
       end
+      refresh_diagnostics(server)
       return true
    elseif method == "exit" then
       return false
@@ -2659,11 +2675,14 @@ local function handle_notification(server, method, params)
       local uri = text_document.uri
       local document = document_for(server, uri)
       if params.text then
-         document.text = params.text
+         local text = params.text
+         local changed = text ~= document.text
+         document.text = text
          document.lines = split_lines(document.text)
          document.analysis_version = -1
          document.syntax_version = -1
          index_text_hints(server, document)
+         if changed then refresh_diagnostics(server) end
       end
       server.pending_diagnostics[document] = nil
       publish_diagnostics(server, document)
@@ -2681,7 +2700,9 @@ local function handle_notification(server, method, params)
          server.completion_document = nil
       end
       server.documents[uri] = nil
-      notification("textDocument/publishDiagnostics", { uri = uri, diagnostics = array() })
+      if pushes_diagnostics(server) then
+         notification("textDocument/publishDiagnostics", { uri = uri, diagnostics = array() })
+      end
    end
    return true
 end
@@ -2697,6 +2718,13 @@ local function handle_request(server, method, params)
          server.root = uri_to_path(root_uri)
          load_workspace_config(server)
       end
+      local client = params.capabilities or {}
+      local text_document = client.textDocument or {}
+      local workspace = client.workspace or {}
+      local diagnostic = text_document.diagnostic
+      local workspace_diagnostics = workspace.diagnostics
+      server.pull_diagnostics = type(diagnostic) == "table" and diagnostic ~= JSON_NULL
+      server.diagnostic_refresh_supported = workspace_diagnostics and workspace_diagnostics.refreshSupport == true
       local capabilities = server_capabilities(server)
       local raw_options = params.initializationOptions
       if raw_options and raw_options ~= JSON_NULL then
@@ -2936,12 +2964,15 @@ local function handle_request(server, method, params)
             document.analysis_version = -1
             publish_diagnostics(server, document)
          end
+         refresh_diagnostics(server)
          return JSON_NULL
       end
       local uri = arguments[1]
       local document = uri and document_for(server, uri)
       if command == "tl.check" and document then
+         analyze_document(server, document)
          publish_diagnostics(server, document)
+         refresh_diagnostics(server)
          return document.diagnostics
       elseif command == "tl.generate" and document then
          analyze_document(server, document)
@@ -2976,6 +3007,7 @@ return function(tlconfig, args)
       field_documents = {},
       shutdown = false,
       workspace_indexed = false,
+      next_request_id = 0,
       pending_diagnostics = {},
    }
 
@@ -3000,7 +3032,9 @@ return function(tlconfig, args)
       else
          local method = message.method
          if not method then
-            if message.id then response(message.id, nil, { code = -32600, message = "missing method" }) end
+            if message.id and message.result == nil and message.error == nil then
+               response(message.id, nil, { code = -32600, message = "missing method" })
+            end
          elseif message.id == nil or message.id == JSON_NULL then
             if not handle_notification(server, method, message.params or {}) then return end
          else
