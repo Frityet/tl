@@ -8,7 +8,7 @@ global that happens to be nil.
 You declare global variables in Teal using `global`, like this, doing
 declaration and/or assignment:
 
-```lua
+````lua
 global n: number
 
 global m: {string:boolean} = {}
@@ -20,12 +20,12 @@ end
 global function my_function()
    print("I am a global function")
 end
-```
+````
 
 You can also declare global types, which are visible across modules, as long
 as their definition has been previously required:
 
-```lua
+````lua
 -- mymod.tl
 local mymod = {}
 
@@ -35,21 +35,21 @@ global type MyPoint = record
 end
 
 return mymod
-```
+````
 
-```lua
+````lua
 -- main.tl
 local mymod = require("mymod")
 
 local function do_something(p: MyPoint)
    -- ...
 end
-```
+````
 
 If you have circular type dependencies that span multiple files, you can
 forward-declare a global type by specifying its name but not its implementation:
 
-```lua
+````lua
 -- person.tl
 local person = {}
 
@@ -60,9 +60,9 @@ global record Person
 end
 
 return person
-```
+````
 
-```lua
+````lua
 -- building.tl
 local building = {}
 
@@ -73,9 +73,9 @@ global record Building
 end
 
 return building
-```
+````
 
-```lua
+````lua
 -- main.tl
 local person = require("person")
 local building = require("building")
@@ -84,4 +84,4 @@ local b: Building = {}
 local p: Person = { residence = b }
 
 b.owner = p
-```
+````

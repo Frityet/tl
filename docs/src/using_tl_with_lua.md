@@ -9,9 +9,9 @@ the first line), the type-checker adds support for an extra type:
 which is the type of all non-type-annotated variables. This means that in a
 Lua file you can declare untyped variables as usual:
 
-```lua
+````lua
 local x -- invalid in .tl, valid but unknown in .lua
-```
+````
 
 When processing .lua files, tl will report no errors involving unknown
 variables. Anything pertaining unknown variables is, well, unknown. Think of .tl

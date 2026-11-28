@@ -5,7 +5,7 @@ functions. The schema defines the command line. The record gives the parsed
 values their Teal types. Match field names to option targets and field types
 to the converters or defaults.
 
-```teal
+````teal
 local argparse = require("auxlib.argparse")
 
 local record Options<argparse.parser!({
@@ -21,7 +21,7 @@ local options, message, status = Options.parse({"report.txt", "--copies", "3"})
 assert(status == 0)
 local parsed = assert(options, message)
 print(parsed.path, parsed.copies) -- report.txt  3
-```
+````
 
 Pass `arg` to parse a script's command line. The parser returns values and
 status `0` on success. Help returns `nil`, help text, and `0`. Invalid input

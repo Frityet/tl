@@ -5,7 +5,7 @@ LuaJIT FFI at run time. Pass one local record marked `is CLib`. Its `where`
 clause lists library names to try in order. Declare functions and exported
 variables as fields on that record.
 
-```teal
+````teal
 local bindings = require("auxlib.ffi")
 local macro ffi! = bindings.ffi!
 
@@ -16,7 +16,7 @@ ffi!(
 )
 
 C.puts("Hello from Teal")
-```
+````
 
 Declare a nested `record ... is CStruct` for each C struct. Match the C
 field order and types. Function declarations take a fixed list of required

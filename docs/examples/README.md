@@ -27,26 +27,26 @@ Go to your home folder (so that you're not within a Teal project, such as the
 Teal repository itself), and create your `myproject` project with `cyan init
 myproject`.
 
-```
+````
 > cd
 ~> cyan init myproject
     Info Created directory myproject
     Info Created directory myproject/src
     Info Created directory myproject/build
     Info Wrote myproject/tlconfig.lua
-```
+````
 
 Cyan has created a configuration file (`tlconfig`) and two directories. This
 is the standard project layout.
 
-```
+````
 ~> cd myproject
 ~/myproject> find .
 .
 ./build
 ./src
 ./tlconfig.lua
-```
+````
 
 ### Create main.tl
 
@@ -59,15 +59,15 @@ Create [src/main.tl](files/src/main.tl) in your project.
 
 Use Cyan to build the project.
 
-```
+````
 ~/myproject> cyan build
     Info Type checked src/main.tl
     Info Wrote build/main.lua
-```
+````
 
 And now the project directories look like...
 
-```
+````
 ~/myproject> find .
 .
 ./build
@@ -75,7 +75,7 @@ And now the project directories look like...
 ./src
 ./src/main.tl
 ./tlconfig.lua
-```
+````
 
 ### Run the Project
 
@@ -89,7 +89,7 @@ uses standard input and standard output as fallback defaults.
 In this example the program reads data from the `ls` command piped via
 standard input, and writes to a file:
 
-```
+````
 ~/myproject> ls -R1 | lua build/main.lua -o tmp.out
 ~/myproject> cat tmp.out
 BUILD
@@ -101,10 +101,10 @@ MAIN.LUA
 
 ./SRC:
 MAIN.TL
-```
+````
 
 You can delete the temporary file.
 
-```
+````
 ~/myproject> rm tmp.out
-```
+````

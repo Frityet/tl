@@ -28,12 +28,12 @@ failure, only `close()` is available.
 
 ## SQL helpers
 
-```teal
+````teal
 local database = require("auxlib.database")
 
 print(database.quote_identifier("order detail")) -- "order detail"
 print(database.placeholders(3)) -- ?, ?, ?
-```
+````
 
 `quote_identifier(name)` quotes one identifier using standard SQL double
 quotes. Quote each component of a qualified name separately.

@@ -5,12 +5,12 @@ bit libraries and POSIX libc. The compiler workers also use LuaJIT.
 
 From the repository root:
 
-```sh
+````sh
 make fuzz-test
 make fuzz-smoke
 luajit extras/fuzz/fuzz.lua --seed 20261105 --cases 10000 --jobs 4
 luajit extras/fuzz/fuzz.lua --lua luajit --targets 5.1 --seconds 300 --cases 100000
-```
+````
 
 Set `FUZZ_LUA` to select the LuaJIT executable for the supervisor. Set `LUA`
 in the Makefile or use `--lua` to select the LuaJIT executable for the workers.
@@ -39,10 +39,10 @@ while failure files remain. Corpus files are never modified.
 `.lua` files are generated artifacts. Edit `.tl`, then check and regenerate only
 the fuzzer files, using this checkout's compiler and its normal dependencies:
 
-```sh
+````sh
 make fuzz-build LUA=./lua
 make fuzz-test
-```
+````
 
 `fuzz-check` type-checks without regenerating. Both targets use `STABLE_TL`, so a
 working compiler command can be supplied explicitly. Running the checked-in Lua
@@ -131,12 +131,12 @@ the runner as a service for hostile uploads.
 
 ## Replay and reduction
 
-```sh
+````sh
 luajit extras/fuzz/fuzz.lua --seed 33 --start 41 --cases 1 --targets 5.1
 luajit extras/fuzz/fuzz.lua --replay _temp/fuzz/failures/SEED-INDEX-TARGET-HASH.tl
 luajit extras/fuzz/fuzz.lua --replay path/to/crash.tl --minimize \
   --minimize-attempts 100 --minimize-seconds 60 --output _temp/reduced
-```
+````
 
 Replay reads the adjacent JSON's oracle and target. Execution settings such as
 `--root`, `--lua`, `--timeout` remain explicit choices so the same bytes can test
@@ -156,10 +156,10 @@ automatically fixed or silently ignored.
 
 ## Optional tl-ng syntax
 
-```sh
+````sh
 luajit extras/fuzz/fuzz.lua --root /path/to/tl-ng --profile tl-ng \
   --lua luajit --targets 5.1,luajit --seed 33 --cases 10000 --jobs 4
-```
+````
 
 The profile interleaves 27 dialect generators: typed short functions, ternaries,
 nil coalescing, safe navigation, compound assignments, `continue`, macros,

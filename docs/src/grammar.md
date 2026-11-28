@@ -10,7 +10,7 @@ LiteralString, see [Section 3.1 of the Lua 5.3 Reference
 Manual](https://www.lua.org/manual/5.3/manual.html#3.1). For operator
 precedence, see below.
 
-```
+````
    chunk ::= block
 
    block ::= {stat} [retstat]
@@ -150,13 +150,13 @@ precedence, see below.
 
 *  macroexpbody ::= [typeargs] ‘(’ [parlist] ‘)’ [‘:’ retlist] retstat ‘end’
 
-```
+````
 
 ## Operator precedence
 
 Operator precedence in Teal follows the table below, from lower to higher priority:
 
-```
+````
      or
      and
      is
@@ -171,7 +171,7 @@ Operator precedence in Teal follows the table below, from lower to higher priori
      unary operators (not   #     -     ~)
      ^
      as
-```
+````
 
 As usual, you can use parentheses to change the precedences of an expression.
 The concatenation (`..`) and exponentiation (`^`) operators are right

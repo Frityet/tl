@@ -9,13 +9,13 @@ values, the macro uses the first result type.
 Use `typeof!(expression)` in a type annotation or a type alias to reuse the
 type of an expression.
 
-```lua
+````lua
 local a = 10
 local b: typeof!(a) = 20
 local type Sum = typeof!(a + b)
 local c: Sum = 30
 print(c) -- 30
-```
+````
 
 ## Inspecting a type at runtime
 
@@ -23,7 +23,7 @@ In an expression, `typeof!` generates a Lua table of type
 `reflection.Type`. Use `is` to narrow the description to the record for its
 `kind` and read the fields of that record.
 
-```lua
+````lua
 local record Point
    x: number
    y: number
@@ -39,7 +39,7 @@ print(info == typeof!(q))  -- true
 if info is reflection.RecordType then
    print(info.fields.x.kind) -- number
 end
-```
+````
 
 Inside a generic function, `typeof!` describes a type parameter as it appears
 in the function's signature. A recursive link has kind `reference`, so a

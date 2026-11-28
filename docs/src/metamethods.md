@@ -12,7 +12,7 @@ in records you need to do two things:
 Here is a complete example, showing the `metamethod` declarations in the
 `record` block and the `setmetatable` declarations attaching the metatable.
 
-```lua
+````lua
 local type Rec = record
    x: number
    metamethod __call: function(Rec, string, number): string
@@ -37,7 +37,7 @@ local s: Rec = setmetatable({ x = 20 }, rec_mt)
 r.x = 12
 print(r("!!!", 1000)) -- prints 12000!!!
 print((r + s).x)      -- prints 32
-```
+````
 
 Note that we explicitly declare variables as `Rec` when initializing the
 declaration with `setmetatable`. The Teal standard library definition of

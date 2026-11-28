@@ -4,7 +4,7 @@ Use this [async](async.md) adapter with the native `luv` Lua module. The
 `luv` adapter posts ready callbacks and timers to the default libuv loop.
 Adapters use the same loop as `luv.run()`.
 
-```teal
+````teal
 local async = require("auxlib.async")
 local luv = require("auxlib.async.luv")
 
@@ -16,7 +16,7 @@ end)
 
 luv.run()
 print(task:result()) -- timer fired
-```
+````
 
 `luv.new()` returns a `LuvLoop` for `async.new` or `async.configure`. Timer
 delays are in seconds. The adapter rounds positive delays up to the next

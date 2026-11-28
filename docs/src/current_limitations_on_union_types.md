@@ -15,16 +15,16 @@ annotation to discriminate them.
 
 This means that these unions not accepted:
 
-```lua
+````lua
 local invalid1: {string} | {number}
 local invalid2: {string} | {string:string}
 local invalid3: {string} | MyRecord
-```
+````
 
 However, the following union can be accepted, if we declare the record
 types with `where` annotations:
 
-```
+````
 local interface Named
    name: string
 end
@@ -38,7 +38,7 @@ local record AnotherRecord is Named
 end
 
 local valid: MyRecord | AnotherRecord
-```
+````
 
 A `where` clause is any Teal expression that uses the identifier `self`
 at most once (if you need to use it multiple times, you can always write
@@ -54,9 +54,9 @@ Another limitation on `is` checks comes up with enums, since these also
 translate into `type()` checks. This means they are indistinguishable from
 strings at runtime. So, for now these are also not accepted:
 
-```lua
+````lua
 local invalid4: string | MyEnum
 local invalid5: MyEnum | AnotherEnum
-```
+````
 
 This restriction on enums may be removed in the future.

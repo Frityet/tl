@@ -2,13 +2,13 @@
 
 A macro can declare an operator using an `Operator` return annotation:
 
-```lua
+````lua
 local macro (@)!(lhs: Expression, rhs: Expression): Operator<infix, multiplicative>
    return `utils.matmul($lhs, $rhs)`
 end
 
 local result = a @ b
-```
+````
 
 The compiler parses `a @ b` with multiplicative precedence and expands it
 through `(@)!` before type checking. The generated expression is
@@ -23,13 +23,13 @@ The spelling goes in the parenthesized macro name and must be a non-reserved
 identifier or an unused symbol or symbol sequence. Examples include `matmul`,
 `cross_product`, `@`, `**`, `<=>`, `|>`, and `⊗`.
 
-```lua
+````lua
 local macro (cross_product)!(lhs: Expression, rhs: Expression): Operator<infix, multiplicative>
    return `utils.cross($lhs, $rhs)`
 end
 
 local result = a cross_product b
-```
+````
 
 Existing operators and Lua reserved keywords cannot be replaced. Teal soft
 keywords such as `const`, `continue`, and `type` are available as identifier
@@ -49,7 +49,7 @@ require exactly two `Expression` parameters; prefix and postfix declarations
 require exactly one. Optional parameters, `Statement` parameters, and varargs
 are not allowed in operator declarations.
 
-```lua
+````lua
 local macro (squared)!(value: Expression): Operator<postfix, postfix>
    return `$value * $value`
 end
@@ -60,7 +60,7 @@ end
 
 local a = 3 squared
 local b = negate 4
-```
+````
 
 The second parameter selects a binding strength. These groups are listed from
 weakest to strongest:
@@ -85,13 +85,13 @@ weakest to strongest:
 Infix operators default to left associativity, including ones in the
 exponentiation group. An optional third parameter selects `left` or `right`:
 
-```lua
+````lua
 local macro (**)!(lhs: Expression, rhs: Expression): Operator<infix, exponentiation, right>
    return `$lhs ^ $rhs`
 end
 
 local n = 2 ** 3 ** 2 -- 2 ** (3 ** 2)
-```
+````
 
 A symbol may have both prefix and infix declarations. Infix and postfix
 bindings for the same spelling are ambiguous and are rejected.
@@ -153,21 +153,21 @@ bind it with `local macro` to activate it, even in the declaring file. This
 allows different records to export implementations of the same spelling.
 Import one explicitly to activate it:
 
-```lua
+````lua
 -- matrix_operators.tl
 local record Export end
 macro Export.(@)!(lhs: Expression, rhs: Expression): Operator<infix, multiplicative>
    return `$lhs * $rhs`
 end
 return Export
-```
+````
 
-```lua
+````lua
 local ops = require('matrix_operators')
 local macro (@)! = ops.(@)!
 
 local result = a @ b
-```
+````
 
 The exported macro must carry its `Operator` annotation. Requiring a module
 alone does not activate its custom operator spellings.
@@ -179,10 +179,10 @@ be used as runtime values.
 
 An import can rename the spelling while preserving fixity and precedence:
 
-```lua
+````lua
 local macro (times)! = ops.(@)!
 local result = a times b
-```
+````
 
 Operator declarations using the old `name!: Operator<'symbol', ...>` syntax are
 rejected; put the spelling in `(symbol)` and remove it from `Operator<...>`.

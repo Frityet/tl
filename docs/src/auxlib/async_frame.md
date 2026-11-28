@@ -4,7 +4,7 @@ Use this [async](async.md) adapter when the host supplies a frame delta in
 seconds. Call `loop:tick(scheduler, dt)` from your update function to run
 ready tasks and advance timers.
 
-```teal
+````teal
 local async = require("auxlib.async")
 local frame = require("auxlib.async.frame")
 
@@ -18,7 +18,7 @@ end)
 loop:tick(scheduler, 0.03)
 loop:tick(scheduler, 0.03)
 print(task:result()) -- done
-```
+````
 
 | Function | Behavior |
 | --- | --- |

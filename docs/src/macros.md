@@ -13,20 +13,20 @@ and produce no Lua code at runtime.
 A macro is declared with `local macro`, a name ending in `!`, and a function
 body:
 
-```lua
+````lua
 local macro inc!(x: Expression)
    return `$x + 1`
 end
 
 local y = inc!(2)
-```
+````
 
 Here, `inc!` receives an expression AST and returns a new expression AST built
 from a quote.
 
 Macros can also be attached to records or interfaces using a top-level declaration:
 
-```lua
+````lua
 local record macros end
 
 macro macros.double!(x: Statement)
@@ -35,13 +35,13 @@ macro macros.double!(x: Statement)
       $x
    ```
 end
-```
+````
 
 ## Importing attached macros
 
 Attached macros can be imported through regular `require` aliases:
 
-```lua
+````lua
 -- macros.tl
 local record macros
    record Helper end
@@ -62,16 +62,16 @@ macro macros.Helper.side!(x: Statement)
 end
 
 return macros
-```
+````
 
-```lua
+````lua
 -- main.tl
 local m = require("macros")
 -- also supported: local type m = require("macros")
 
 m.double!(print("hi"))
 m.Helper.side!(print("there"))
-```
+````
 
 Macros that you import from another module are attached to the record, just as `macroexp`s are, so you must qualify it with the record name (which may be nested). 
 
@@ -79,11 +79,11 @@ Macros that you import from another module are attached to the record, just as `
 
 Use a local alias to give an imported macro a name in the current scope.
 
-```lua
+````lua
 local macro double! = require("macros").double!
 
 double!(print("hi"))
-```
+````
 
 Use a string literal for a direct import. The compiler resolves the alias at
 compile time, and the import adds no Lua code. You can also use a module alias,
@@ -92,24 +92,24 @@ as in `local macro double! = m.double!`.
 Use a parenthesized name to import a custom operator. The alias keeps the
 operator's fixity and precedence.
 
-```lua
+````lua
 local macro f! = require("auxlib.format").f!
 local macro (|>)! = require("auxlib.tables").(|>)!
 
 local root = 8 |> math.sqrt
 print(f!"Square root {root:.2f}")
-```
+````
 
 ## Invoking a macro
 
 A macro call uses the `!` postfix operator and accepts the same argument forms
 as function calls:
 
-```lua
+````lua
 foo!(a, b)
 foo!"string"
 foo!{ key = "value" }
-```
+````
 
 Macros can appear in expression or statement positions, as long as the macro
 returns a compatible kind of block.
@@ -122,14 +122,14 @@ expansion must be a single assignable expression, such as a variable, field
 access, or index access. The normal assignment and type-checking rules apply
 to that expression.
 
-```lua
+````lua
 local macro test_field!(tbl: Expression)
    return `($tbl).test`
 end
 
 local tbl = {test = 0}
 test_field!(tbl) = 4
-```
+````
 
 An expansion to a call, a computed value, or a statement is rejected as a
 target. A call can still be the receiver of an assignable field or index.
@@ -141,7 +141,7 @@ Varargs can use any of these annotations.
 
 Example:
 
-```lua
+````lua
 local macro wrap!(s: Statement, e: Expression)
    local out = block("statements")
    table.insert(out, s)
@@ -152,7 +152,7 @@ end
 wrap!(do
    local x = 1
 end, "ok")
-```
+````
 
 `Statement` arguments are passed as a `statements` block, which can contain one
 or more statements.
@@ -192,7 +192,7 @@ Put a macro name in angle brackets to pass a declaration to that macro.
 The expansion takes the place of the declaration. You can use a qualified
 macro name.
 
-```teal
+````teal
 local value<decorate!> = 4
 -- Same as decorate!(local value = 4)
 
@@ -211,7 +211,7 @@ local enum Mode<decorate!>
 end
 
 local type List<decorate!><T> = {T}
-```
+````
 
 Put the decorator clause after the full declaration name and before any type
 parameters. For example, `local function identity<decorate!><T>(x: T): T`
@@ -229,7 +229,7 @@ The `async!` macro from `auxlib.async` uses `Statement | Expression` to accept
 a local function declaration or a function literal. The resulting function
 starts a task when called. See [async tasks](auxlib/async.md).
 
-```teal
+````teal
 local tasks = require("auxlib.async")
 local macro async! = tasks.async!
 
@@ -237,17 +237,17 @@ local function fetch<async!>(id: integer): tasks.Task<string>
    return tostring(id)
 end
 local fetch_default = async!(|| -> fetch(1):await())
-```
+````
 
 #### Object records
 
-```teal
+````teal
 local Object = require("auxlib.Object")
 local macro object! = Object.object!
 
 local record A<object!> end
 assert(A.__name == "A" and A.__index == A)
-```
+````
 
 `object!` implements `Object` and supplies the `where self.__name == "A"`
 predicate using the declared name. Use a plain `record is Object` when you
@@ -255,11 +255,11 @@ want to write the predicate yourself. See [tagged records](auxlib/object.md).
 
 Inside a macro quote, `$name` splices the macro argument named `name`:
 
-```lua
+````lua
 local macro twice!(x: Expression)
    return `$x + $x`
 end
-```
+````
 
 For statement quotes, you can splice a `Statement` argument by putting `$name`
 on its own line (optional semicolon):
@@ -289,7 +289,7 @@ The macro sandbox provides helpers for manual AST construction:
 
 Example:
 
-```lua
+````lua
 local macro make_local!(name: Expression, value: Expression)
    local BI = BLOCK_INDEXES
    local decl = block("local_declaration")
@@ -299,7 +299,7 @@ local macro make_local!(name: Expression, value: Expression)
    decl[BI.LOCAL_DECLARATION.EXPS][1] = value
    return decl
 end
-```
+````
 
 which is the equivalent to
 
@@ -316,35 +316,35 @@ end
 
 Using all these tools given to us by the macro system, we can write a simple `pipe!` macro that takes in an expression like
 
-```lua
+````lua
 x | f | g(y)
-```
+````
 
 and produces
 
-```lua
+````lua
 g(f(x), y)
-```
+````
 
 First, we declare the macro with the appropriate argument type:
 
-```lua
+````lua
 local macro pipe!(pipe_expr: Expression)
 
 end
-```
+````
 
 now we want to make sure we are taking in an `op_bor` (`|`). We can do this using `expect`
 
-```lua
+````lua
 local macro pipe!(pipe_expr: Expression)
    expect(pipe_expr, "op_bor")
 end
-```
+````
 
 Now we want to be extracting all of the "calls" that are being piped together. We do this by traversing the `op_bor` nodes until we reach the last expression.
 
-```lua
+````lua
 local macro pipe!(pipe_expr: Expression)
    expect(pipe_expr, "op_bor")
    local BI = BLOCK_INDEXES
@@ -365,11 +365,11 @@ local macro pipe!(pipe_expr: Expression)
    end
    append_call(pipe_expr)
 end
-```
+````
 
 Now that we have the calls in order, we need to build the nested function calls. For our macro, we also want to make it so any variables on their own (for example, just `f` in `x | f`) are treated as function calls with no arguments (`f()`).
 
-```lua
+````lua
 local macro pipe!(pipe_expr: Expression)
    expect(pipe_expr, "op_bor")
    local BI = BLOCK_INDEXES
@@ -415,11 +415,11 @@ local macro pipe!(pipe_expr: Expression)
    -- good job! we did it!
    return invocation
 end
-```
+````
 
 And we can test it out:
 
-```lua
+````lua
 local function add(x: integer, y: integer): integer
     return x + y
 end
@@ -431,7 +431,7 @@ end
 local z = pipe!(3 | add(4) | double)
 
 print(z) -- prints 14
-```
+````
 
 ## By-design limitations
 
@@ -466,7 +466,7 @@ Long-bracket strings retain their delimiters in `tk`.
 All block kinds that can be returned from macros are listed below (from
 `teal/block.tl`):
 
-```
+````
 nil
 string
 number
@@ -577,14 +577,14 @@ interface_list
 record_body
 record_field
 question
-```
+````
 
 ## BLOCK_INDEXES reference
 
 `BLOCK_INDEXES` maps block kinds to the numeric slots used by their children.
 This is the full table used by the macro API (from `teal/block.tl`):
 
-```lua
+````lua
 MACROEXP.RETS
 MACROEXP.ARGS
 MACROEXP.EXP
@@ -744,7 +744,7 @@ FORNUM.BODY
 FORNUM.STEP
 
 ARGUMENT.TYPE
-```
+````
 
 ## Custom operators
 

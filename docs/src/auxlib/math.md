@@ -3,13 +3,13 @@
 Use `auxlib.math` to work with bounded values, interpolate ranges, and
 apply easing to a progress value.
 
-```teal
+````teal
 local numbers = require("auxlib.math")
 
 local progress = numbers.inv_lerp(0, 100, 25)
 print(numbers.lerp(0, 1, progress)) -- 0.25
 print(numbers.lerp(10, 20, 1.2)) -- 20
-```
+````
 
 | Function | Behavior |
 | --- | --- |

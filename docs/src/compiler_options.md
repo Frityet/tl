@@ -7,14 +7,14 @@
 When running `tl`, the compiler will try to read the compilation options from a file called `tlconfig.lua` inside the current working directory.
 
 Here is an example of a `tlconfig.lua` file:
-```lua
+````lua
 return {
     include_dir = {
         "folder1/",
         "folder2/"
     },
 }
-```
+````
 
 ## List of compiler options
 
@@ -55,7 +55,7 @@ Diagnostics are grouped into four packs:
 
 Enable packs or individual rules in the `diagnostics` table of `tlconfig.lua`:
 
-```lua
+````lua
 return {
    diagnostics = {
       teal = {
@@ -73,7 +73,7 @@ return {
       },
    },
 }
-```
+````
 
 Each entry sets a rule's level:
 

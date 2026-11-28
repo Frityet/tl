@@ -3,7 +3,7 @@
 Import the `struct` prefix operator to declare a typed record with
 constructors, defaults, and property checks.
 
-```teal
+````teal
 local structs = require("auxlib.struct")
 local macro (struct)! = structs.(struct)!
 
@@ -19,7 +19,7 @@ struct Counter {
 local counter = Counter:create()
 counter.value = 3
 print(counter.value) -- 30
-```
+````
 
 ## Construction
 

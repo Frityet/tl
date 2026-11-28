@@ -5,7 +5,7 @@ ends its own body, and the runner continues through the other cases. With
 the tl checkout's compiler, run the example below using `./tl run example.tl`.
 Xmake projects get the module from the `tl.auxlib` target.
 
-```teal
+````teal
 local testing = require("auxlib.testing")
 local macro tests! = testing.tests!
 local macro expect! = testing.expect!
@@ -31,7 +31,7 @@ tests!(suite, "Words", {
 
 local result = suite:run({ filter = arg[1] })
 os.exit(result.exit_code)
-```
+````
 
 `tests!` registers cases in the order they appear. For `==` and `~=` checks,
 the operands are evaluated once at run time. The report shows their values on
@@ -47,7 +47,7 @@ declaration order. Names must be unique within their immediate group.
 The runtime API also works from Lua with the compiled `auxlib/testing.lua`
 on `package.path`.
 
-```teal
+````teal
 local testing = require("auxlib.testing")
 local suite = testing.suite("Counter")
 local count = 0
@@ -69,7 +69,7 @@ increments:todo("counter overflow")
 
 local result = suite:run()
 os.exit(result.exit_code)
-```
+````
 
 Setup runs from the outer group inward, in registration order. A setup
 failure or skip prevents the body from running. Each group whose setup was
@@ -89,7 +89,7 @@ data. The callback receives the context and both operands and decides what
 to assert. A checker factory in the `check` field runs once when the group
 is registered.
 
-```teal
+````teal
 local testing = require("auxlib.testing")
 local suite = testing.suite("Text")
 
@@ -108,7 +108,7 @@ testing.tests!(suite, "Byte count", {
 })
 
 os.exit(suite:run().exit_code)
-```
+````
 
 ## Assertions
 

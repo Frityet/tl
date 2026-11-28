@@ -4,14 +4,14 @@ Import `f!` and pass it a literal string. Put a Teal expression in braces
 to interpolate it. Teal checks each expression in the caller's scope and
 evaluates each one once, from left to right.
 
-```teal
+````teal
 local format = require("auxlib.format")
 local macro f! = format.f!
 
 local product = "Notebook"
 local cents = 350
 print(f!"{{{product}}} costs {cents / 100:.2f}") -- {Notebook} costs 3.50
-```
+````
 
 Fields use `tostring` by default, including for `nil`. Add a colon and a
 `string.format` conversion for formatting, such as `{value:04d}` or

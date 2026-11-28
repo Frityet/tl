@@ -3,7 +3,7 @@
 Array functions read dense sequences in index order. The map functions use
 `pairs`, whose iteration order is unspecified.
 
-```teal
+````teal
 local tables = require("auxlib.tables")
 local macro (||>)! = tables.(||>)!
 local macro (from)! = tables.(from)!
@@ -15,7 +15,7 @@ print(labels[1], labels[2]) -- 1:3  2:5
 local size = {width = 3, height = 4};
 {width as w, height} from size
 print(w * height) -- 12
-```
+````
 
 ## Functions
 

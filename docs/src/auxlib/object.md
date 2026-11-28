@@ -4,7 +4,7 @@
 decorator implements that interface, adds a `where` clause for the record's
 declared name, and sets the record's `__index` to itself.
 
-```teal
+````teal
 local type Object = require("auxlib.Object")
 local macro object! = Object.object!
 
@@ -21,7 +21,7 @@ local tagged: Object = counter
 if tagged is Counter then
    print(tagged:get(), tagged.__name) -- 42  Counter
 end
-```
+````
 
 Use `setmetatable` when you construct an instance so it can look up methods
 and the tag on the record. When a variable has type `Object`, use `is Counter`

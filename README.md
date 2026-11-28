@@ -22,9 +22,9 @@ of the Teal documentation to get started with an overview of the language.
 Install LuaJIT 2.1 or later. Configure LuaRocks for that installation. Run this
 command from the repository root.
 
-```
+````
 luarocks make tl-dev-2.rockspec
-```
+````
 
 This should put a `tl` command in your `$PATH` (run `eval $(luarocks path)` if
 the LuaRocks-installed binaries are not in your `$PATH`).
@@ -38,16 +38,16 @@ Use `--gen-target` to select the Lua version for the generated code. Use
 Put LuaJIT 2.1 or later on your path. Install the compiler's LuaRocks
 dependencies for that LuaJIT installation with `luarocks make --only-deps`.
 
-```sh
+````sh
 xmake build tl         # Build the compiler and its Lua API bundles
 xmake run tl --version
 xmake build tl.auxlib  # Build the auxlib Lua modules
-```
+````
 
 To use the compiler in another Xmake project, include this repository and
 apply the `tl` rule to the target with your Teal sources.
 
-```lua
+````lua
 includes("vendor/tl")
 
 target("app")
@@ -59,7 +59,7 @@ target("app")
    on_run(function(target)
       os.execv("luajit", { path.join(target:data("tl.outputdir"), "main.lua") })
    end)
-```
+````
 
 The rule reads your `tlconfig.lua` and generates Lua under the target's
 Xmake-generated directory. It preserves paths relative to `tl.root`,
@@ -108,7 +108,7 @@ operator. The server reads open buffers before it reads files on disk.
 
 LSP features can be disabled per project in `tlconfig.lua`:
 
-```lua
+````lua
 return {
    lsp = {
       inlay_hints = false,
@@ -121,7 +121,7 @@ return {
       cache = false,
    },
 }
-```
+````
 
 The available switches are `diagnostics`, `completion`, `hover`, `definitions`,
 `references`, `rename`, `symbols`, `semantic_highlighting`, `inlay_hints`,
@@ -147,10 +147,10 @@ the build tool designed for Teal.
 You can either pre-compile your `.tl` files into `.lua`, or you can add
 the `tl.lua` module into your project and activate the Teal package loader:
 
-```lua
+````lua
 local tl = require("tl")
 tl.loader()
-```
+````
 
 Once the package loader is activated, your `require()` calls can load and
 compile `.tl` files on-the-fly.

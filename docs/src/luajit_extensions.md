@@ -3,18 +3,18 @@
 Teal accepts the [LuaJIT 3.0 syntax extensions backported to LuaJIT 2.1](https://github.com/LuaJIT/LuaJIT/issues/1476).
 Select the runtime target explicitly:
 
-```sh
+````sh
 tl gen --check --gen-target=luajit program.tl
 tl run --gen-target=luajit program.tl
-```
+````
 
 For a project, use:
 
-```lua
+````lua
 return {
    gen_target = "luajit",
 }
-```
+````
 
 Set `gen_target = "luajit"` in the compiler or environment options. You can
 also call `tl.generate(ast, "luajit")`. To execute the output, use LuaJIT 2.1
@@ -57,20 +57,20 @@ calls in the middle ternary branch: `condition ? (obj:method()) : default`.
 
 Short functions support all four forms:
 
-```lua
+````lua
 local increment: function(integer): integer = x -> x + 1
 local add = |a: integer, b: integer| -> a + b
 local answer = || -> 42
 local pair = || -> do return 1, 2 end
-```
+````
 
 Place an explicit return annotation after the closing pipe and before `->`.
 
-```lua
+````lua
 local answer = ||: integer -> 4
 local increment = |x: integer|: integer -> x + 1
 local pair = ||: (integer, string) -> do return 4, "four" end
-```
+````
 
 The annotation supplies the return types for both expression and block bodies.
 An expected function signature can still supply omitted parameter types.

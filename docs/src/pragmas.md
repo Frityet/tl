@@ -17,9 +17,9 @@ checks.
 If you're coming from an older version of Teal, it is possible that you will
 start getting lots of errors related to numbers of arguments, such as:
 
-```
+````
 wrong number of arguments (given 2, expects 4)
-```
+````
 
 This is because, up to Teal 0.15.x, the language was lenient on the _arity_ of
 function calls (the number of expressions passed as arguments in the call). It
@@ -33,7 +33,7 @@ Teal now features _optional function arguments_. if an argument can be
 optionally elided, you now can, or rather, have to, annotate it explicitly
 adding a `?` to its name:
 
-```lua
+````lua
 local function greet(greeting: string, name?: string)
    if name then
       print(string.format("%s, %s!", greeting, name))
@@ -45,7 +45,7 @@ end
 greet("Hello", "Teal") --> Hello, Teal!
 greet("Hello")         --> Hello!
 greet() --> compile error: wrong number of arguments (given 0, expects at least 1 and at most 2)
-```
+````
 
 However, there are many Teal libraries out there (and Lua libraries for which
 [.d.tl type declaration files](declaration_files.md) were written), which were
@@ -58,7 +58,7 @@ function arity checks.
 You can enable or disable arity checks using the `arity` pragma. Let's first
 assume we have an old library written for older versions of Teal:
 
-```lua
+````lua
 -- old_library.tl
 local record old_library
 end
@@ -73,13 +73,13 @@ function old_library.greet(greeting: string, name: string)
 end
 
 return old_library
-```
+````
 
 Now we want to use this library with the current version of Teal, but we don't
 want to lose arity checks in our own code. We can temporarily disable arity
 checks, require the library, then re-enable them:
 
-```lua
+````lua
 --#pragma arity off
 local old_library = require("old_library")
 --#pragma arity on
@@ -99,7 +99,7 @@ old_library.greet("Hello")         --> Hello!
 -- no compile error here as well,
 -- even though this call will crash at runtime:
 old_library.greet() --> runtime error: attempt to concatenate a nil value (local 'greeting')
-```
+````
 
 The `arity` pragma was introduced as a way to gradually convert codebases, as
 opposed to the wholesale approach of passing `--feat-arity=off` to the

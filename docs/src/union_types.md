@@ -6,11 +6,11 @@ and you can discriminate them at runtime.
 
 You can declare union types like this:
 
-```lua
+````lua
 local a: string | number | MyRecord
 local b: {boolean} | MyEnum
 local c: number | {string:number}
-```
+````
 
 Postfix `?` adds `nil` to a type. It binds tighter than `|`, so
 `string? | number?` and `(string | number)?` both mean `string | number | nil`.
@@ -20,7 +20,7 @@ A parameter declared `value: string?` still requires an argument. Use
 To use a value of this type, you need to discriminate the variable, using the
 `is` operator, which takes a variable of a union type and one of its types:
 
-```lua
+````lua
 local a: string | number | MyRecord
 
 if a is string then
@@ -30,7 +30,7 @@ elseif a is number then
 else
    print(a.my_record_field)
 end
-```
+````
 
 As you can see in the example above, each use of the `is` operator causes the
 type of the variable to be properly narrowed to the type tested in its
@@ -38,8 +38,8 @@ respective block.
 
 The flow analysis of `is` also takes effect within expressions:
 
-```lua
+````lua
 local a: string | number
 
 local x: number = a is number and a + 1 or 0
-```
+````

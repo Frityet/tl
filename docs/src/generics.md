@@ -6,7 +6,7 @@ collections and algorithms that operate over abstract data types.
 You can use type variables wherever a type is used, and you can declare them
 in both functions and records. Here's an example of a generic function:
 
-```lua
+````lua
 local function keys<K,V>(xs: {K:V}):{K}
    local ks = {}
    for k, v in pairs(xs) do
@@ -16,12 +16,12 @@ local function keys<K,V>(xs: {K:V}):{K}
 end
 
 local s = keys({ a = 1, b = 2 }) -- s is {string}
-```
+````
 
 we declare the type variables in angle brackets and use them as types. Generic
 records are declared and used like this:
 
-```lua
+````lua
 local type Tree = record<X>
    {Tree<X>}
    item: X
@@ -32,11 +32,11 @@ local t: Tree<number> = {
    { item = 2 },
    { item = 3, { item = 4 } },
 }
-```
+````
 
 A type variable can be constrained by an interface, using `is`:
 
-```lua
+````lua
 local function largest_shape<S is Shape>(shapes: {S}): S
    local max = 0
    local largest: S
@@ -48,7 +48,7 @@ local function largest_shape<S is Shape>(shapes: {S}): S
    end
    return largest
 end
-```
+````
 
 The benefit of doing this instead of `largest_shape(shapes: {Shape}): Shape`
 is that, if you call this function passing, say, an array `{Circle}`

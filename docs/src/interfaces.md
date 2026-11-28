@@ -8,7 +8,7 @@ itself works as class whose fields work as class attributes,
 while other tables declared with the record type are objects whose
 fields are object attributes. For example:
 
-```lua
+````lua
 local record MyConcreteRecord
    a: string
    x: integer
@@ -18,13 +18,13 @@ end
 MyConcreteRecord.a = "this works"
 
 local obj: MyConcreteRecord = { x = 10, y = 20 } -- this works too
-```
+````
 
 An interface is abstract. It can declare fields, including those of
 `function` type, but they cannot hold concrete values on their own.
 Instances of an interface can hold values.
 
-```lua
+````lua
 local interface MyAbstractInterface
    a: string
    x: integer
@@ -44,12 +44,12 @@ end
 -- however, this works
 obj.my_func = function(self: MyAbstractInterface, n: integer)
 end
-```
+````
 
 What is most useful about interfaces is that records can inherit
 interfaces, using `is`:
 
-```lua
+````lua
 local record MyRecord is MyAbstractInterface
    b: string
 end
@@ -57,7 +57,7 @@ end
 local r: MyRecord = {}
 r.b = "this works"
 r.a = "this works too because 'a' comes from MyAbstractInterface"
-```
+````
 
 Note that the definition of `my_func` used `self` as a type name. `self`
 is a valid type that can be used when declaring arguments in functions
@@ -66,13 +66,13 @@ of an interface using `is`, any function arguments using `self` in the parent
 interface type will then resolve to the child record's type. The type signature
 of `another_func` makes it even more evident:
 
-```lua
+````lua
 -- the following function complies to the type declared for `another_func`
 -- in MyAbstractInterface, because MyRecord is the `self` type in this context
 function MyRecord:another_func(n: integer, another: MyRecord)
    print(n + self.x, another.b)
 end
-```
+````
 
 Records and interfaces can inherit from multiple interfaces,
 as long as their component parts are compatible (that is, as long
@@ -81,7 +81,7 @@ but different types). Here is an example showing how incompatible
 fields need to be stated explicitly, but compatible fields can be
 inherited:
 
-```lua
+````lua
 local interface Shape
    x: number
    y: number
@@ -122,7 +122,7 @@ local record Square
    get_area: function(self): number
 end
 ]]
-```
+````
 
 Keep in mind that this refers strictly to subtyping of interfaces, not
 inheritance of implementations. For that reason, records cannot inherit from

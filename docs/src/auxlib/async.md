@@ -4,7 +4,7 @@ An async scheduler runs coroutines on its Lua thread. Step it from the host
 loop or give it a run-loop adapter. A task can wait for another task with
 `:await()` or yield until a later turn with `async.yield()`.
 
-```teal
+````teal
 local async = require("auxlib.async")
 local scheduler = async.new()
 
@@ -16,7 +16,7 @@ end)
 scheduler:step()
 scheduler:step()
 print(task:result()) -- ready
-```
+````
 
 `scheduler:step(limit?)` runs callbacks that were ready at the start of the
 step and returns the number it ran. Work queued during that step runs on a

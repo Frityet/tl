@@ -146,13 +146,13 @@ establish that no possible native implementation could be faster.
 Install the compiler's LuaJIT dependencies and `dkjson` for the JSON benchmark
 output. Keep both runs on the same source corpus:
 
-```sh
+````sh
 git worktree add --detach ../tl-frontend-baseline 84d1921
 
 TL_FRONTEND_RUNTIME=../tl-frontend-baseline \
   luajit extras/bench-frontend.lua parse compiler ../tl-frontend-baseline 3 5 2
 luajit extras/bench-frontend.lua parse compiler ../tl-frontend-baseline 3 5 2
-```
+````
 
 Arguments are stage, corpus, source root, rounds per sample, samples, and warmup
 rounds. `TL_FRONTEND_RUNTIME` selects the implementation without changing the
@@ -182,12 +182,12 @@ semantic equivalence.
 The differential harness runs each implementation in a separate LuaJIT process
 on the baseline compiler sources and source snippets extracted from its tests:
 
-```sh
+````sh
 python3 extras/compare-frontends.py ../tl-frontend-baseline . \
   --extra-spec spec/lang/parser/frontend_reader_spec.lua \
   --extra-spec spec/lang/macro/frontend_eval_spec.lua \
   --extra-spec spec/lang/macro/compact_quote_spec.lua
-```
+````
 
 It compares lexer output; raw and expanded Blocks; parser ASTs and required
 modules; diagnostics and positions; `read_program` output and its token edits;
