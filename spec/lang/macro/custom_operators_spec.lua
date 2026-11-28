@@ -218,6 +218,32 @@ describe('custom operators declared by macros', function()
       ]]))
    end)
 
+   it('imports named and operator macros directly from a module', function()
+      util.mock_io(finally, {
+         ['macro_fixture/direct.tl'] = [[
+            local record Export
+               record Nested end
+            end
+            macro Export.Nested.double!(value: Expression)
+               return `$value * 2`
+            end
+            macro Export.(<|)!(a: Expression, b: Expression): Operator<infix, additive>
+               return `$a + $b`
+            end
+            return Export
+         ]],
+      })
+      local output = generate([[
+         local macro double! = require("macro_fixture.direct").Nested.double!
+         local macro (|>)! = require("macro_fixture.direct").(<|)!
+         return double!(2 |> 3)
+      ]])
+      assert.not_matches('require', output, 1, true)
+      assert.equals(10, assert(loadstring(output), output)())
+      rejects([[local macro other! = require("macro_fixture.direct").other!]],
+         "does not export macro 'other!'")
+   end)
+
    it('exports and imports the parenthesized operator syntax', function()
       util.mock_io(finally, {
          ['operators.tl'] = [[

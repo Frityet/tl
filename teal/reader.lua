@@ -587,9 +587,8 @@ local function read_macro_name(ps, i)
    return i + 1, name
 end
 
-local function read_macro_reference(ps, i)
-   local target
-   i, target = read_macro_name(ps, i)
+local function read_macro_reference(ps, i, target)
+   if not target then i, target = read_macro_name(ps, i) end
    while target and ps.tokens[i].tk == "." do
       local dot = new_block(ps, i, "op_dot")
       dot[BLOCK_INDEXES.OP.E1] = target
@@ -1099,11 +1098,7 @@ local function local_require_alias(stmt)
    return var.tk, module_name
 end
 
-local function ensure_required_alias_macros(ps, alias)
-   local module_name = ps.require_aliases[alias]
-   if not module_name then
-      return
-   end
+local function import_module_macros(ps, alias, module_name)
    local loaded_key = "@loaded:" .. alias
    if ps.imported_macro_keys[loaded_key] then
       return
@@ -1152,6 +1147,11 @@ local function ensure_required_alias_macros(ps, alias)
          table.insert(ps.imported_macro_decls, imported_decl)
       end
    end
+end
+
+local function ensure_required_alias_macros(ps, alias)
+   local module_name = ps.require_aliases[alias]
+   if module_name then import_module_macros(ps, alias, module_name) end
 end
 
 local function read_type_body(ps, i, istart, node, tn)
@@ -3881,8 +3881,28 @@ end
 local function read_macro_alias_target(ps, i, node)
    i = verify_tk(ps, i, "=")
 
+   local module_name
+   local owner
+   if ps.tokens[i].tk == "require" and ps.tokens[i + 1].tk == "(" then
+      local require_index = i
+      i = i + 2
+      if ps.tokens[i].kind ~= "string" or ps.tokens[i + 1].tk ~= ")" then
+         return fail(ps, i, "Use one string literal in a macro import."), node
+      end
+      module_name = block.string_value(new_block(ps, i, "string"))
+      i = i + 2
+      if ps.tokens[i].tk ~= "." then
+         return fail(ps, i, "Select an exported macro after require."), node
+      end
+      owner = new_block(ps, require_index, "identifier")
+
+      owner.tk = "@require:" .. (module_name:gsub("[^%w_]", function(ch)
+         return string.format("%%%02x", ch:byte())
+      end))
+   end
+
    local target
-   i, target = read_macro_reference(ps, i)
+   i, target = read_macro_reference(ps, i, owner)
    if not target then
       return i, node
    end
@@ -3890,15 +3910,23 @@ local function read_macro_alias_target(ps, i, node)
    i = verify_tk(ps, i, "!")
    node[BLOCK_INDEXES.LOCAL_MACRO.TARGET] = target
    local key = path_block_to_string(target)
+   if owner and key then
+      import_module_macros(ps, owner.tk, module_name)
+   end
    local signature = key and ps.macro_scope.signatures[key]
-   if not signature and key then
+   if not signature and key and not owner then
       local alias = key:match("^([^.]+)%.")
       if alias then ensure_required_alias_macros(ps, alias); signature = ps.macro_scope.signatures[key] end
    end
    if signature then
       bind_macro_alias(ps, node, signature)
+   elseif owner then
+      if key then
+         operator_error(ps, target, "Module '" .. module_name .. "' does not export macro '" .. key:sub(#owner.tk + 2) .. "!'")
+      end
+   else
+      table.insert(ps.macro_aliases, node)
    end
-   if not signature then table.insert(ps.macro_aliases, node) end
    end_at(node, ps.tokens[i - 1])
    return i, node
 end

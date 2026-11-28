@@ -80,14 +80,25 @@ Macros that you import from another module are attached to the record, just as `
 Use a local alias to give an imported macro a name in the current scope.
 
 ```lua
-local m = require("macros")
-local macro double! = m.double!
+local macro double! = require("macros").double!
 
 double!(print("hi"))
 ```
 
-The compiler resolves the alias before it generates Lua. The alias uses the
-same arguments as the imported macro.
+Use a string literal for a direct import. The compiler resolves the alias at
+compile time, and the import adds no Lua code. You can also use a module alias,
+as in `local macro double! = m.double!`.
+
+Use a parenthesized name to import a custom operator. The alias keeps the
+operator's fixity and precedence.
+
+```lua
+local macro f! = require("auxlib.format").f!
+local macro (|>)! = require("auxlib.tables").(|>)!
+
+local root = 8 |> math.sqrt
+print(f!"Square root {root:.2f}")
+```
 
 ## Invoking a macro
 
