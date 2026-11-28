@@ -57,6 +57,7 @@ local type TypeArgType = types.TypeArgType
 local type UnresolvedTypeArgType = types.UnresolvedTypeArgType
 local type UnresolvableTypeArgType = types.UnresolvableTypeArgType
 local type TypeVarType = types.TypeVarType
+local type PackExpansionType = types.PackExpansionType
 local type MapType = types.MapType
 local type NilType = types.NilType
 local type EmptyTableType = types.EmptyTableType
@@ -162,6 +163,8 @@ local record context
       needs_compat: {string:boolean}
       dependencies: {string:string}
       collector: TypeCollector
+      has_type_packs: boolean
+      pack_expansions: {PackExpansionType}
 
       cache_std_metatable_type: Type
 
@@ -396,10 +399,17 @@ do
       ctx: Context
       resolved: {string:Type}
       keep_literals: {string:boolean}
+      pack_values: {string:Type}
+      errors: {Error}
    end
 
-   local resolve_typevar_fns: types.TypeFunctionMap<ResolveTypeVarState> = {
+   local resolve_typevar_fns: types.TypeFunctionMap<ResolveTypeVarState>
+   resolve_typevar_fns = {
       ["typevar"] = function(s: ResolveTypeVarState, t: TypeVarType): Type, boolean
+         if t.is_pack then
+            local value = s.pack_values and s.pack_values[t.typevar]
+            return value or t, value ~= nil
+         end
          local rt = s.ctx:find_var_type(t.typevar)
          if not rt then
             return t, false
@@ -411,6 +421,32 @@ do
          s.resolved[t.typevar] = rt
 
          return rt, true
+      end,
+      ["pack_expansion"] = function(s: ResolveTypeVarState, t: PackExpansionType): Type, boolean
+         local name = t.parameter and t.parameter.typevar
+         local binding = name and s.ctx:find_var_type(name)
+         if not (binding and binding is TupleType) then return t, false end
+
+         local values = shallow_copy_table(s.pack_values or {})
+         s.errors = s.errors or {}
+         local item_state: ResolveTypeVarState = {
+            ctx = s.ctx, resolved = s.resolved, keep_literals = s.keep_literals,
+            pack_values = values, errors = s.errors,
+         }
+         local items: {Type} = {}
+         for _, item in ipairs(binding.tuple) do
+            values[name] = item is PackExpansionType and item.pattern or item
+            local pattern, errs = types.map(item_state, t.pattern, resolve_typevar_fns)
+            for _, err in ipairs(errs or {}) do s.errors[#s.errors + 1] = err end
+            if item is PackExpansionType then
+               pattern = a_type(t, "pack_expansion", {
+                  pattern = pattern, parameter = item.parameter,
+               } as PackExpansionType)
+            end
+            items[#items + 1] = pattern
+         end
+         s.resolved[name] = binding
+         return a_tuple(t, items), true
       end,
    }
 
@@ -434,6 +470,10 @@ do
          keep_literals = keep_literals or {},
       }
       local rt, errs = types.map(state, t, resolve_typevar_fns)
+      if state.errors and #state.errors > 0 then
+         for _, err in ipairs(errs or {}) do state.errors[#state.errors + 1] = err end
+         return an_invalid(t) as FirstClassType, state.errors
+      end
       if errs then
          return rt as FirstClassType, errs
       end
@@ -566,15 +606,34 @@ do
          g = self:fresh_typeargs(g)
       end
 
-      if not typeargs then
+      local explicit = typeargs ~= nil
+      if not explicit then
          typeargs = unresolved_typeargs_for(g)
       end
-
-      assert(#g.typeargs == #typeargs)
+      local last = g.typeargs[#g.typeargs]
+      if not (explicit and last and last.is_pack) then
+         assert(#g.typeargs == #typeargs)
+      end
 
       for i, ta in ipairs(g.typeargs) do
+         local argument = typeargs[i]
+         if explicit and ta.is_pack then
+            local members: {Type} = {}
+            for j = i, #typeargs do
+               local member = typeargs[j]
+               if ta.constraint then
+                  local element = member is PackExpansionType and member.pattern or member
+                  if element is TypeVarType and element.is_pack then element = element.constraint end
+                  if not element or not self:is_a(element, ta.constraint) then
+                     self.errs:add(w, "Type pack argument does not satisfy %s.", ta.constraint)
+                  end
+               end
+               members[#members + 1] = member
+            end
+            argument = a_tuple(w, members)
+         end
          -- keep literal values from type arguments
-         self:add_var(nil, ta.typearg, typeargs[i], nil, nil, true)
+         self:add_var(nil, ta.typearg, argument, nil, nil, true)
       end
       local keep_literals: {string:boolean} = {}
       if typeargs then
@@ -893,21 +952,39 @@ do
       end
 
       local function match_typevals(self: Context, t: NominalType, def: GenericType): Type
-         if not t.typevals then
+         local provided = t.typevals
+         local count = #def.typeargs
+         local last = def.typeargs[count]
+         local pack = last and last.is_pack
+         if pack then
+            local fixed = count - 1
+            if #(provided or {}) < fixed then
+               self.errs:add(t, "mismatch in number of type arguments")
+               return nil
+            end
+            for i = 1, fixed do
+               local argument = provided[i]
+               if argument is PackExpansionType then
+                  self.errs:add(t, "Supply the fixed type arguments before expanding a type pack.")
+                  return nil
+               end
+            end
+            provided = provided or {}
+         elseif not provided then
             -- HACK: accept function nominal without arguments
             local deft = def.t
             if (not deft is FunctionType) and (not deft is PolyType) then
                self.errs:add(t, "missing type arguments in %s", def)
                return nil
             end
-         elseif #t.typevals ~= #def.typeargs then
+         elseif #provided ~= count then
             self.errs:add(t, "mismatch in number of type arguments")
             return nil
          end
 
          self:begin_implied_scope()
 
-         local ret = self:apply_generic(t, def, t.typevals)
+         local ret = self:apply_generic(t, def, provided)
          if def == self.cache_std_metatable_type then
             check_metatable_contract(self, t.typevals[1], ret)
          end
@@ -922,7 +999,9 @@ do
          local resolved: Type
          if def is GenericType then
             resolved = match_typevals(self, t, def)
-            if not resolved then
+            if resolved and resolved is NominalType then
+               resolved = self:resolve_nominal(resolved)
+            elseif not resolved then
                resolved = an_invalid(t)
             end
          elseif t.typevals then
@@ -969,6 +1048,20 @@ do
       if not nom.typevals then
          nom.resolved = found
          return found
+      end
+
+      if def is GenericType then
+         local declaration = found or nom.found
+         local target = declaration and declaration.def
+         local parameter = def.typeargs[#def.typeargs]
+         if not (parameter and parameter.is_pack) and target and target is GenericType then
+            parameter = target.typeargs[#target.typeargs]
+         end
+         if parameter and parameter.is_pack then
+            -- Apply the alias's own arguments before resolving its target.
+            ta.is_alias = nil
+            return ta
+         end
       end
 
       -- otherwise, this can't be an alias.

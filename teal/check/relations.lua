@@ -35,6 +35,7 @@ local types = require("teal.types")
 
 
 
+
 local a_type = types.a_type
 local show_arity = types.show_arity
 local show_type = types.show_type
@@ -454,7 +455,15 @@ local emptytable_relations = {
    end,
 }
 
+local function same_pack_expansion(ck, a, b)
+   if not a.parameter or not b.parameter or a.parameter.typevar ~= b.parameter.typevar then
+      return false
+   end
+   return ck:same_type(a.pattern, b.pattern)
+end
+
 relations.eqtype_relations = {
+   ["pack_expansion"] = { ["pack_expansion"] = same_pack_expansion },
 
 
    ["nil"] = {
@@ -655,6 +664,7 @@ local function subtype_array(ck, a, b)
 end
 
 relations.subtype_relations = {
+   ["pack_expansion"] = { ["pack_expansion"] = same_pack_expansion },
    ["nil"] = {
       ["*"] = nil_subtype,
    },
@@ -983,7 +993,7 @@ relations.subtype_relations = {
    },
    ["typearg"] = {
       ["typearg"] = function(_ck, a, b)
-         return a.typearg == b.typearg
+         return a.typearg == b.typearg and (not not a.is_pack) == (not not b.is_pack)
       end,
       ["*"] = function(ck, a, b)
          if a.constraint then

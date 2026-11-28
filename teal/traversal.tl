@@ -205,6 +205,9 @@ local type_walkers <total>: {TypeName: boolean | function<S, T>(s: S, ast: Type,
          ast.constraint and recurse_type(s, ast.constraint, visit)
       }
    end,
+   ["pack_expansion"] = function<S, T>(s: S, ast: types.PackExpansionType, visit: Visitor<S, TypeName, Type, T>): {T}
+      return { recurse_type(s, ast.pattern, visit) }
+   end,
    ["array"] = function<S, T>(s: S, ast: ArrayType, visit: Visitor<S, TypeName, Type, T>): {T}
       return {
          recurse_type(s, ast.elements, visit)

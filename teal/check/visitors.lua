@@ -46,6 +46,7 @@ local types = require("teal.types")
 
 
 
+
 local a_type = types.a_type
 local a_function = types.a_function
 local a_vararg = types.a_vararg
@@ -3051,6 +3052,48 @@ local metamethod_is_method = {
    ["__unm"] = true,
 }
 
+local function record_pack_reference(self, typ)
+   if not typ.is_pack then return typ end
+   local stack = self.pack_expansions
+   local expansion = stack and stack[#stack]
+   if not expansion then
+      self.errs:add(typ, "Expand type pack '" .. typ.typevar .. "' in a type list.")
+      return edit_type(typ, typ, "invalid")
+   end
+   if expansion.parameter and expansion.parameter.typevar ~= typ.typevar then
+      self.errs:add(typ, "Use one type pack per expansion.")
+      return edit_type(typ, typ, "invalid")
+   end
+   expansion.parameter = typ
+   return typ
+end
+
+local function visit_variadic_type(tuple)
+   if not tuple.is_va then return end
+   local index = #tuple.tuple
+   local pattern = tuple.tuple[index]
+   if pattern and not simple_types[pattern.typename] then
+      tuple.tuple[index] = a_type(pattern, "pack_expansion", {
+         pattern = pattern, variadic = true,
+      })
+   end
+end
+
+local function finish_variadic_type(tuple)
+   if not tuple.is_va then return end
+   local index = #tuple.tuple
+   local tail = tuple.tuple[index]
+   if tail and tail.typename == "pack_expansion" and tail.variadic then
+      if tail.parameter then
+         tail.variadic = nil
+         tuple.is_va = false
+         tuple.has_pack = true
+      else
+         tuple.tuple[index] = tail.pattern
+      end
+   end
+end
+
 visit_type.cbs = {
    ["typeof"] = {
       after = function(self, typ, _children)
@@ -3087,7 +3130,15 @@ visit_type.cbs = {
       end,
    },
    ["function"] = {
+      before = function(self, typ)
+         if self.has_type_packs then
+            visit_variadic_type(typ.args)
+            visit_variadic_type(typ.rets)
+         end
+      end,
       after = function(self, typ, _children)
+         finish_variadic_type(typ.args)
+         finish_variadic_type(typ.rets)
          if self.feat_strict_nil and typ.opt_args then
             for i, argt in ipairs(typ.args.tuple) do
                if typ.opt_args[i] then
@@ -3202,6 +3253,7 @@ visit_type.cbs = {
    ["typearg"] = {
       after = function(self, typ, _children)
          local name = typ.typearg
+         if typ.is_pack then self.has_type_packs = true end
          local old = self:find_var(name, "check_only")
          if old then
             self.errs:redeclaration_warning(typ, name, "type argument", old)
@@ -3213,8 +3265,23 @@ visit_type.cbs = {
          self:add_var(nil, name, a_type(typ, "typearg", {
             typearg = name,
             constraint = typ.constraint,
+            is_pack = typ.is_pack,
          }))
          return typ
+      end,
+   },
+   ["pack_expansion"] = {
+      before = function(self, typ)
+         self.pack_expansions = self.pack_expansions or {}
+         table.insert(self.pack_expansions, typ)
+      end,
+      after = function(self, typ, children)
+         table.remove(self.pack_expansions)
+         typ.pattern = children[1]
+         if typ.parameter then return typ end
+         if typ.variadic then return typ.pattern end
+         self.errs:add(typ, "This expansion does not use a type pack.")
+         return edit_type(typ, typ, "invalid")
       end,
    },
    ["typevar"] = {
@@ -3222,7 +3289,7 @@ visit_type.cbs = {
          if not self:find_var_type(typ.typevar) then
             self.errs:add(typ, "undefined type variable " .. typ.typevar)
          end
-         return typ
+         return record_pack_reference(self, typ)
       end,
    },
    ["nominal"] = {
@@ -3259,6 +3326,8 @@ visit_type.cbs = {
             local tv = typ
             tv.typevar = typearg.typearg
             tv.constraint = typearg.constraint
+            tv.is_pack = typearg.is_pack
+            return record_pack_reference(self, tv)
          else
             local name = typ.names[1]
             local scope = self.st[#self.st]

@@ -245,7 +245,10 @@ function type_reflection.describe(root, resolve)
          local parameters, parameter_keys, parameter_texts = list(t.args.tuple)
          local returns, return_keys, return_texts = list(t.rets.tuple)
          for i = t.min_arity + 1, #parameter_texts do
-            if i ~= #parameter_texts or not t.args.is_va then parameter_texts[i] = "?" .. parameter_texts[i] end
+            local parameter = t.args.tuple[i]
+            if not (parameter.typename == "pack_expansion") and (i ~= #parameter_texts or not t.args.is_va) then
+               parameter_texts[i] = "?" .. parameter_texts[i]
+            end
          end
          local text = "function(" .. table.concat(parameter_texts, ", ") .. (t.args.is_va and "..." or "") .. ")"
          if #return_texts > 0 then
@@ -253,8 +256,8 @@ function type_reflection.describe(root, resolve)
          end
          local fn = {
             kind = "function", text = text, parameters = parameters, returns = returns,
-            required_parameters = t.min_arity, variadic_parameters = t.args.is_va or false,
-            variadic_returns = t.rets.is_va or false, method = t.is_method or nil,
+            required_parameters = t.min_arity, variadic_parameters = t.args.is_va or t.args.has_pack or false,
+            variadic_returns = t.rets.is_va or t.rets.has_pack or false, method = t.is_method or nil,
          }
          info = fn
          key = identity(info.kind, {
@@ -282,17 +285,23 @@ function type_reflection.describe(root, resolve)
          local parameter_text = "<" .. table.concat(parameter_texts, ", ") .. ">"
          info.text = info.kind == "function" and "function" .. parameter_text .. body.text:sub(9) or body.text .. parameter_text
          key = identity("generic", { identity("parameters", parameter_keys), keys[body] })
+      elseif t.typename == "pack_expansion" then
+         local pattern = visit(t.pattern)
+         local expansion = { kind = "reference", text = pattern.text .. "..." }
+         info, key = expansion, identity("pack_expansion", { keys[pattern] })
       elseif t.typename == "typevar" or t.typename == "typearg" then
          local parameter = t.typename == "typevar" and t.typevar or (t).typearg
          local parameter_name = parameter:gsub("@.*", "")
          local constraint = t.constraint and visit(t.constraint)
-         local text = parameter_name
+         local text = t.is_pack and t.typename == "typearg" and "..." .. parameter_name or parameter_name
          if constraint and t.typename == "typearg" then
             text = text .. " is " .. constraint.text
          end
          local parameter_info = { kind = "type_parameter", name = parameter_name, text = text, constraint = constraint }
          info = parameter_info
-         key = identity(info.kind, { bindings[parameter] or parameter_name, constraint and keys[constraint] or "" })
+         local parts = { bindings[parameter] or parameter_name, constraint and keys[constraint] or "" }
+         if t.is_pack then parts[3] = "pack" end
+         key = identity(info.kind, parts)
       else
          info, key = describe_leaf(t)
          if not arguments then

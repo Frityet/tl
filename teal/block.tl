@@ -111,6 +111,7 @@ local record block
       "typedecl"
       "tuple_type"
       "nominal_type"
+      "pack_expansion"
       "typeof_type"
       "map_type"
       "array_type"
@@ -475,6 +476,7 @@ local BLOCK_KINDS <total>: {block.BlockKind: boolean} = {
    ["typedecl"] = true,
    ["tuple_type"] = true,
    ["nominal_type"] = true,
+   ["pack_expansion"] = true,
    ["typeof_type"] = true,
    ["map_type"] = true,
    ["array_type"] = true,

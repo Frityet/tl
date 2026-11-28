@@ -60,3 +60,40 @@ to use the specifics of the `Shape` interface within the implementation of
 Keep in mind though, the type variables are inferred upon their first match,
 so, especially when using constraints, that might demand [additional
 care](type_variables.md).
+
+### Variadic type parameters
+
+Declare a type pack with `...Name` as the final type parameter. A pack holds an
+ordered list of zero or more types. Each entry can have a different type.
+Use `Name...` to expand the pack in a function signature, a tuple, or another
+type's argument list.
+
+````teal
+local type Fn<T, ...TArgs> = function(TArgs...): T
+local type Tup<...Ts> = {Ts...}
+local type WithName<...Ts> = Tup<string, Ts...>
+
+local render: Fn<string, integer, boolean>
+local pair: Tup<integer, string> = {42, "answer"}
+local named: WithName<integer> = {"count", 42}
+local empty: Tup = {}
+local zero_args: Fn<integer>
+````
+
+Leave out the pack's arguments to use an empty pack. You can constrain its
+entries with `...Ts is Interface`. The constraint applies to each entry.
+
+Put `, ...` after a tuple entry to repeat a type pattern once per member of
+the pack. Use one pack per expansion. Every occurrence of its name in the
+pattern uses the same member.
+
+````teal
+local type FnTup<...Ts> = {function(): Ts, ...}
+
+local readers: FnTup<integer, string> = {
+   function(): integer return 42 end,
+   function(): string return "answer" end,
+}
+local count: integer = readers[1]()
+local name: string = readers[2]()
+````

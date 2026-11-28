@@ -1841,9 +1841,15 @@ parse_typeargs_if_any = function(state, block)
 
    local out = {}
 
-   for _, ta_block_item in ipairs(block) do
+   for index, ta_block_item in ipairs(block) do
       if ta_block_item.kind == "typeargs" then
          local ta = new_type(state, ta_block_item, "typearg")
+         if ta_block_item.tk == "..." then
+            ta.is_pack = true
+            if index ~= #block then
+               fail(state, ta_block_item, "Put the type pack last in the type parameter list.")
+            end
+         end
          local ok = true
 
          local name_block = ta_block_item[BLOCK_INDEXES.TYPEARG.NAME]
@@ -2201,6 +2207,10 @@ parse_base_type = function(state, block)
    if block.kind == "typeof_type" then
       local t = new_type(state, block, "typeof")
       t.operand = parse_expression(state, block[BLOCK_INDEXES.TYPEOF_TYPE.EXP])
+      return t
+   elseif block.kind == "pack_expansion" then
+      local t = new_type(state, block, "pack_expansion")
+      t.pattern = parse_type(state, block[1])
       return t
    elseif block.kind == "identifier" or block.kind == "nominal_type" or simple_types[tk] then
       return parse_simple_type_or_nominal(state, block)

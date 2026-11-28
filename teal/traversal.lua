@@ -205,6 +205,9 @@ local type_walkers = {
          ast.constraint and recurse_type(s, ast.constraint, visit),
       }
    end,
+   ["pack_expansion"] = function(s, ast, visit)
+      return { recurse_type(s, ast.pattern, visit) }
+   end,
    ["array"] = function(s, ast, visit)
       return {
          recurse_type(s, ast.elements, visit),

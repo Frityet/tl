@@ -169,6 +169,7 @@ local typecodes = {
 local typename_to_typecode = {
    ["typevar"] = typecodes.TYPE_VARIABLE,
    ["typearg"] = typecodes.TYPE_VARIABLE,
+   ["pack_expansion"] = typecodes.TYPE_VARIABLE,
    ["unresolved_typearg"] = typecodes.TYPE_VARIABLE,
    ["unresolvable_typearg"] = typecodes.TYPE_VARIABLE,
    ["function"] = typecodes.FUNCTION,
@@ -267,8 +268,8 @@ function TypeReporter:store_function(ti, rt)
       table.insert(rets, mark_array({ self:get_typenum(fnarg), nil }))
    end
    ti.rets = mark_array(rets)
-   ti.vararg = not not rt.args.is_va
-   ti.varret = not not rt.rets.is_va
+   ti.vararg = not not (rt.args.is_va or rt.args.has_pack)
+   ti.varret = not not (rt.rets.is_va or rt.rets.has_pack)
 end
 
 local function store_field(reporter, info, name, typ)
@@ -318,7 +319,7 @@ function TypeReporter:get_typenum(t)
          if typearg.constraint then
             tn = self:get_typenum(typearg.constraint)
          end
-         table.insert(typeargs, mark_array({ typearg.typearg, tn }))
+         table.insert(typeargs, mark_array({ (typearg.is_pack and "..." or "") .. typearg.typearg, tn }))
       end
       rt = rt.t
    end

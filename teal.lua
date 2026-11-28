@@ -1845,9 +1845,15 @@ parse_typeargs_if_any = function(state, block)
 
    local out = {}
 
-   for _, ta_block_item in ipairs(block) do
+   for index, ta_block_item in ipairs(block) do
       if ta_block_item.kind == "typeargs" then
          local ta = new_type(state, ta_block_item, "typearg")
+         if ta_block_item.tk == "..." then
+            ta.is_pack = true
+            if index ~= #block then
+               fail(state, ta_block_item, "Put the type pack last in the type parameter list.")
+            end
+         end
          local ok = true
 
          local name_block = ta_block_item[BLOCK_INDEXES.TYPEARG.NAME]
@@ -2206,6 +2212,10 @@ parse_base_type = function(state, block)
       local t = new_type(state, block, "typeof")
       t.operand = parse_expression(state, block[BLOCK_INDEXES.TYPEOF_TYPE.EXP])
       return t
+   elseif block.kind == "pack_expansion" then
+      local t = new_type(state, block, "pack_expansion")
+      t.pattern = parse_type(state, block[1])
+      return t
    elseif block.kind == "identifier" or block.kind == "nominal_type" or simple_types[tk] then
       return parse_simple_type_or_nominal(state, block)
    elseif block.kind == "function" then
@@ -2434,6 +2444,7 @@ local errors = require("teal.errors")
 
 
 local block = { Block = {} }
+
 
 
 
@@ -2905,6 +2916,7 @@ local BLOCK_KINDS = {
    ["typedecl"] = true,
    ["tuple_type"] = true,
    ["nominal_type"] = true,
+   ["pack_expansion"] = true,
    ["typeof_type"] = true,
    ["map_type"] = true,
    ["array_type"] = true,
@@ -3266,6 +3278,7 @@ local types = require("teal.types")
 
 
 
+
 local a_type = types.a_type
 local a_function = types.a_function
 local a_vararg = types.a_vararg
@@ -3341,6 +3354,8 @@ local has_var_been_used = variables.has_var_been_used
 
 
 local context = { Context = {} }
+
+
 
 
 
@@ -3595,8 +3610,15 @@ do
 
 
 
-   local resolve_typevar_fns = {
+
+
+   local resolve_typevar_fns
+   resolve_typevar_fns = {
       ["typevar"] = function(s, t)
+         if t.is_pack then
+            local value = s.pack_values and s.pack_values[t.typevar]
+            return value or t, value ~= nil
+         end
          local rt = s.ctx:find_var_type(t.typevar)
          if not rt then
             return t, false
@@ -3608,6 +3630,32 @@ do
          s.resolved[t.typevar] = rt
 
          return rt, true
+      end,
+      ["pack_expansion"] = function(s, t)
+         local name = t.parameter and t.parameter.typevar
+         local binding = name and s.ctx:find_var_type(name)
+         if not (binding and binding.typename == "tuple") then return t, false end
+
+         local values = shallow_copy_table(s.pack_values or {})
+         s.errors = s.errors or {}
+         local item_state = {
+            ctx = s.ctx, resolved = s.resolved, keep_literals = s.keep_literals,
+            pack_values = values, errors = s.errors,
+         }
+         local items = {}
+         for _, item in ipairs(binding.tuple) do
+            values[name] = item.typename == "pack_expansion" and item.pattern or item
+            local pattern, errs = types.map(item_state, t.pattern, resolve_typevar_fns)
+            for _, err in ipairs(errs or {}) do s.errors[#s.errors + 1] = err end
+            if item.typename == "pack_expansion" then
+               pattern = a_type(t, "pack_expansion", {
+                  pattern = pattern, parameter = item.parameter,
+               })
+            end
+            items[#items + 1] = pattern
+         end
+         s.resolved[name] = binding
+         return a_type(t, "tuple", { tuple = items }), true
       end,
    }
 
@@ -3631,6 +3679,10 @@ do
          keep_literals = keep_literals or {},
       }
       local rt, errs = types.map(state, t, resolve_typevar_fns)
+      if state.errors and #state.errors > 0 then
+         for _, err in ipairs(errs or {}) do state.errors[#state.errors + 1] = err end
+         return a_type(t, "invalid", {}), state.errors
+      end
       if errs then
          return rt, errs
       end
@@ -3763,15 +3815,34 @@ do
          g = self:fresh_typeargs(g)
       end
 
-      if not typeargs then
+      local explicit = typeargs ~= nil
+      if not explicit then
          typeargs = unresolved_typeargs_for(g)
       end
-
-      assert(#g.typeargs == #typeargs)
+      local last = g.typeargs[#g.typeargs]
+      if not (explicit and last and last.is_pack) then
+         assert(#g.typeargs == #typeargs)
+      end
 
       for i, ta in ipairs(g.typeargs) do
+         local argument = typeargs[i]
+         if explicit and ta.is_pack then
+            local members = {}
+            for j = i, #typeargs do
+               local member = typeargs[j]
+               if ta.constraint then
+                  local element = member.typename == "pack_expansion" and member.pattern or member
+                  if element.typename == "typevar" and element.is_pack then element = element.constraint end
+                  if not element or not self:is_a(element, ta.constraint) then
+                     self.errs:add(w, "Type pack argument does not satisfy %s.", ta.constraint)
+                  end
+               end
+               members[#members + 1] = member
+            end
+            argument = a_type(w, "tuple", { tuple = members })
+         end
 
-         self:add_var(nil, ta.typearg, typeargs[i], nil, nil, true)
+         self:add_var(nil, ta.typearg, argument, nil, nil, true)
       end
       local keep_literals = {}
       if typeargs then
@@ -4090,21 +4161,39 @@ do
       end
 
       local function match_typevals(self, t, def)
-         if not t.typevals then
+         local provided = t.typevals
+         local count = #def.typeargs
+         local last = def.typeargs[count]
+         local pack = last and last.is_pack
+         if pack then
+            local fixed = count - 1
+            if #(provided or {}) < fixed then
+               self.errs:add(t, "mismatch in number of type arguments")
+               return nil
+            end
+            for i = 1, fixed do
+               local argument = provided[i]
+               if argument.typename == "pack_expansion" then
+                  self.errs:add(t, "Supply the fixed type arguments before expanding a type pack.")
+                  return nil
+               end
+            end
+            provided = provided or {}
+         elseif not provided then
 
             local deft = def.t
             if (not (deft.typename == "function")) and (not (deft.typename == "poly")) then
                self.errs:add(t, "missing type arguments in %s", def)
                return nil
             end
-         elseif #t.typevals ~= #def.typeargs then
+         elseif #provided ~= count then
             self.errs:add(t, "mismatch in number of type arguments")
             return nil
          end
 
          self:begin_implied_scope()
 
-         local ret = self:apply_generic(t, def, t.typevals)
+         local ret = self:apply_generic(t, def, provided)
          if def == self.cache_std_metatable_type then
             check_metatable_contract(self, t.typevals[1], ret)
          end
@@ -4119,7 +4208,9 @@ do
          local resolved
          if def.typename == "generic" then
             resolved = match_typevals(self, t, def)
-            if not resolved then
+            if resolved and resolved.typename == "nominal" then
+               resolved = self:resolve_nominal(resolved)
+            elseif not resolved then
                resolved = a_type(t, "invalid", {})
             end
          elseif t.typevals then
@@ -4166,6 +4257,20 @@ do
       if not nom.typevals then
          nom.resolved = found
          return found
+      end
+
+      if def.typename == "generic" then
+         local declaration = found or nom.found
+         local target = declaration and declaration.def
+         local parameter = def.typeargs[#def.typeargs]
+         if not (parameter and parameter.is_pack) and target and target.typename == "generic" then
+            parameter = target.typeargs[#target.typeargs]
+         end
+         if parameter and parameter.is_pack then
+
+            ta.is_alias = nil
+            return ta
+         end
       end
 
 
@@ -5870,6 +5975,7 @@ local types = require("teal.types")
 
 
 
+
 local a_type = types.a_type
 local show_arity = types.show_arity
 local show_type = types.show_type
@@ -6289,7 +6395,15 @@ local emptytable_relations = {
    end,
 }
 
+local function same_pack_expansion(ck, a, b)
+   if not a.parameter or not b.parameter or a.parameter.typevar ~= b.parameter.typevar then
+      return false
+   end
+   return ck:same_type(a.pattern, b.pattern)
+end
+
 relations.eqtype_relations = {
+   ["pack_expansion"] = { ["pack_expansion"] = same_pack_expansion },
 
 
    ["nil"] = {
@@ -6490,6 +6604,7 @@ local function subtype_array(ck, a, b)
 end
 
 relations.subtype_relations = {
+   ["pack_expansion"] = { ["pack_expansion"] = same_pack_expansion },
    ["nil"] = {
       ["*"] = nil_subtype,
    },
@@ -6818,7 +6933,7 @@ relations.subtype_relations = {
    },
    ["typearg"] = {
       ["typearg"] = function(_ck, a, b)
-         return a.typearg == b.typearg
+         return a.typearg == b.typearg and (not not a.is_pack) == (not not b.is_pack)
       end,
       ["*"] = function(ck, a, b)
          if a.constraint then
@@ -7921,6 +8036,7 @@ local TL_DEBUG = tldebug.TL_DEBUG
 
 
 local types = require("teal.types")
+
 
 
 
@@ -10959,6 +11075,48 @@ local metamethod_is_method = {
    ["__unm"] = true,
 }
 
+local function record_pack_reference(self, typ)
+   if not typ.is_pack then return typ end
+   local stack = self.pack_expansions
+   local expansion = stack and stack[#stack]
+   if not expansion then
+      self.errs:add(typ, "Expand type pack '" .. typ.typevar .. "' in a type list.")
+      return edit_type(typ, typ, "invalid")
+   end
+   if expansion.parameter and expansion.parameter.typevar ~= typ.typevar then
+      self.errs:add(typ, "Use one type pack per expansion.")
+      return edit_type(typ, typ, "invalid")
+   end
+   expansion.parameter = typ
+   return typ
+end
+
+local function visit_variadic_type(tuple)
+   if not tuple.is_va then return end
+   local index = #tuple.tuple
+   local pattern = tuple.tuple[index]
+   if pattern and not simple_types[pattern.typename] then
+      tuple.tuple[index] = a_type(pattern, "pack_expansion", {
+         pattern = pattern, variadic = true,
+      })
+   end
+end
+
+local function finish_variadic_type(tuple)
+   if not tuple.is_va then return end
+   local index = #tuple.tuple
+   local tail = tuple.tuple[index]
+   if tail and tail.typename == "pack_expansion" and tail.variadic then
+      if tail.parameter then
+         tail.variadic = nil
+         tuple.is_va = false
+         tuple.has_pack = true
+      else
+         tuple.tuple[index] = tail.pattern
+      end
+   end
+end
+
 visit_type.cbs = {
    ["typeof"] = {
       after = function(self, typ, _children)
@@ -10995,7 +11153,15 @@ visit_type.cbs = {
       end,
    },
    ["function"] = {
+      before = function(self, typ)
+         if self.has_type_packs then
+            visit_variadic_type(typ.args)
+            visit_variadic_type(typ.rets)
+         end
+      end,
       after = function(self, typ, _children)
+         finish_variadic_type(typ.args)
+         finish_variadic_type(typ.rets)
          if self.feat_strict_nil and typ.opt_args then
             for i, argt in ipairs(typ.args.tuple) do
                if typ.opt_args[i] then
@@ -11110,6 +11276,7 @@ visit_type.cbs = {
    ["typearg"] = {
       after = function(self, typ, _children)
          local name = typ.typearg
+         if typ.is_pack then self.has_type_packs = true end
          local old = self:find_var(name, "check_only")
          if old then
             self.errs:redeclaration_warning(typ, name, "type argument", old)
@@ -11121,8 +11288,23 @@ visit_type.cbs = {
          self:add_var(nil, name, a_type(typ, "typearg", {
             typearg = name,
             constraint = typ.constraint,
+            is_pack = typ.is_pack,
          }))
          return typ
+      end,
+   },
+   ["pack_expansion"] = {
+      before = function(self, typ)
+         self.pack_expansions = self.pack_expansions or {}
+         table.insert(self.pack_expansions, typ)
+      end,
+      after = function(self, typ, children)
+         table.remove(self.pack_expansions)
+         typ.pattern = children[1]
+         if typ.parameter then return typ end
+         if typ.variadic then return typ.pattern end
+         self.errs:add(typ, "This expansion does not use a type pack.")
+         return edit_type(typ, typ, "invalid")
       end,
    },
    ["typevar"] = {
@@ -11130,7 +11312,7 @@ visit_type.cbs = {
          if not self:find_var_type(typ.typevar) then
             self.errs:add(typ, "undefined type variable " .. typ.typevar)
          end
-         return typ
+         return record_pack_reference(self, typ)
       end,
    },
    ["nominal"] = {
@@ -11167,6 +11349,8 @@ visit_type.cbs = {
             local tv = typ
             tv.typevar = typearg.typearg
             tv.constraint = typearg.constraint
+            tv.is_pack = typearg.is_pack
+            return record_pack_reference(self, tv)
          else
             local name = typ.names[1]
             local scope = self.st[#self.st]
@@ -22622,7 +22806,8 @@ local function read_trying_list(ps, i, list, read_item, ret_lookahead)
    table.insert(list, item)
    while ps.tokens[i].tk == "," and
       (not ret_lookahead or
-      (not (ps.tokens[i + 1].kind == "identifier" and
+      (ps.tokens[i + 1].tk ~= "..." and
+      not (ps.tokens[i + 1].kind == "identifier" and
       ps.tokens[i + 2] and ps.tokens[i + 2].tk == ":"))) do
 
       i = i + 1
@@ -22660,18 +22845,30 @@ local function read_anglebracket_list(ps, i, read_item)
 end
 
 local function read_typearg(ps, i)
-   local name = ps.tokens[i].tk
    local constraint
    local t = new_type(ps, i, "typeargs")
-   i = verify_kind(ps, i, "identifier")
+   if t.tk == "..." then i = i + 1 end
+   local name
+   i, name = verify_kind(ps, i, "identifier")
+   if not name then return i end
    if ps.tokens[i].tk == "is" then
       i = i + 1
       i, constraint = read_interface_name(ps, i)
    end
-   t[BLOCK_INDEXES.TYPEARG.NAME] = new_block(ps, i, "identifier")
-   t[BLOCK_INDEXES.TYPEARG.NAME].tk = name
+   t[BLOCK_INDEXES.TYPEARG.NAME] = name
    t[BLOCK_INDEXES.TYPEARG.CONSTRAINT] = constraint
    return i, t
+end
+
+local function read_type_pack_item(ps, i)
+   local pattern
+   i, pattern = read_type(ps, i)
+   if not pattern then return i end
+   if ps.tokens[i].tk == "," and ps.tokens[i + 1].tk == "..." then i = i + 1 end
+   if ps.tokens[i].tk ~= "..." then return i, pattern end
+   local expansion = new_type(ps, i, "pack_expansion")
+   expansion[1] = pattern
+   return i + 1, expansion
 end
 
 local function read_return_types(ps, i)
@@ -22785,7 +22982,7 @@ local function read_simple_type_or_nominal(ps, i)
 
    if ps.tokens[i].tk == "<" then
       local t
-      i, t = read_anglebracket_list(ps, i, read_type)
+      i, t = read_anglebracket_list(ps, i, read_type_pack_item)
       table.insert(typ, t)
    end
    return i, typ
@@ -22833,32 +23030,35 @@ local function read_base_type(ps, i)
       local istart = i
       i = i + 1
       local t
-      i, t = read_type(ps, i)
+      i, t = read_type_pack_item(ps, i)
       if not t then
          return i
       end
-      if ps.tokens[i].tk == "}" then
+      if ps.tokens[i].tk == "}" and t.kind ~= "pack_expansion" then
          local decl = new_type(ps, istart, "array_type")
          decl[BLOCK_INDEXES.ARRAY_TYPE.ELEMENT] = t
          end_at(decl, ps.tokens[i])
          i = verify_tk(ps, i, "}")
          return i, decl
-      elseif ps.tokens[i].tk == "," then
+      elseif ps.tokens[i].tk == "," or (ps.tokens[i].tk == "}" and t.kind == "pack_expansion") then
          local decl = new_type(ps, istart, "type_list")
          decl[1] = t
          local n = 2
-         repeat
+         while ps.tokens[i].tk == "," do
             i = i + 1
-            i, decl[n] = read_type(ps, i)
+            i, decl[n] = read_type_pack_item(ps, i)
             if not decl[n] then
                break
             end
             n = n + 1
-         until ps.tokens[i].tk ~= ","
+         end
          end_at(decl, ps.tokens[i])
          i = verify_tk(ps, i, "}")
          return i, decl
       elseif ps.tokens[i].tk == ":" then
+         if t.kind == "pack_expansion" then
+            return fail(ps, i, "A map key must be a single type.")
+         end
          local decl = new_type(ps, istart, "map_type")
          i = i + 1
          decl[BLOCK_INDEXES.MAP_TYPE.KEYS] = t
@@ -25809,7 +26009,10 @@ function type_reflection.describe(root, resolve)
          local parameters, parameter_keys, parameter_texts = list(t.args.tuple)
          local returns, return_keys, return_texts = list(t.rets.tuple)
          for i = t.min_arity + 1, #parameter_texts do
-            if i ~= #parameter_texts or not t.args.is_va then parameter_texts[i] = "?" .. parameter_texts[i] end
+            local parameter = t.args.tuple[i]
+            if not (parameter.typename == "pack_expansion") and (i ~= #parameter_texts or not t.args.is_va) then
+               parameter_texts[i] = "?" .. parameter_texts[i]
+            end
          end
          local text = "function(" .. table.concat(parameter_texts, ", ") .. (t.args.is_va and "..." or "") .. ")"
          if #return_texts > 0 then
@@ -25817,8 +26020,8 @@ function type_reflection.describe(root, resolve)
          end
          local fn = {
             kind = "function", text = text, parameters = parameters, returns = returns,
-            required_parameters = t.min_arity, variadic_parameters = t.args.is_va or false,
-            variadic_returns = t.rets.is_va or false, method = t.is_method or nil,
+            required_parameters = t.min_arity, variadic_parameters = t.args.is_va or t.args.has_pack or false,
+            variadic_returns = t.rets.is_va or t.rets.has_pack or false, method = t.is_method or nil,
          }
          info = fn
          key = identity(info.kind, {
@@ -25846,17 +26049,23 @@ function type_reflection.describe(root, resolve)
          local parameter_text = "<" .. table.concat(parameter_texts, ", ") .. ">"
          info.text = info.kind == "function" and "function" .. parameter_text .. body.text:sub(9) or body.text .. parameter_text
          key = identity("generic", { identity("parameters", parameter_keys), keys[body] })
+      elseif t.typename == "pack_expansion" then
+         local pattern = visit(t.pattern)
+         local expansion = { kind = "reference", text = pattern.text .. "..." }
+         info, key = expansion, identity("pack_expansion", { keys[pattern] })
       elseif t.typename == "typevar" or t.typename == "typearg" then
          local parameter = t.typename == "typevar" and t.typevar or (t).typearg
          local parameter_name = parameter:gsub("@.*", "")
          local constraint = t.constraint and visit(t.constraint)
-         local text = parameter_name
+         local text = t.is_pack and t.typename == "typearg" and "..." .. parameter_name or parameter_name
          if constraint and t.typename == "typearg" then
             text = text .. " is " .. constraint.text
          end
          local parameter_info = { kind = "type_parameter", name = parameter_name, text = text, constraint = constraint }
          info = parameter_info
-         key = identity(info.kind, { bindings[parameter] or parameter_name, constraint and keys[constraint] or "" })
+         local parts = { bindings[parameter] or parameter_name, constraint and keys[constraint] or "" }
+         if t.is_pack then parts[3] = "pack" end
+         key = identity(info.kind, parts)
       else
          info, key = describe_leaf(t)
          if not arguments then
@@ -26153,6 +26362,9 @@ local type_walkers = {
       return {
          ast.constraint and recurse_type(s, ast.constraint, visit),
       }
+   end,
+   ["pack_expansion"] = function(s, ast, visit)
+      return { recurse_type(s, ast.pattern, visit) }
    end,
    ["array"] = function(s, ast, visit)
       return {
@@ -26699,6 +26911,7 @@ local typecodes = {
 local typename_to_typecode = {
    ["typevar"] = typecodes.TYPE_VARIABLE,
    ["typearg"] = typecodes.TYPE_VARIABLE,
+   ["pack_expansion"] = typecodes.TYPE_VARIABLE,
    ["unresolved_typearg"] = typecodes.TYPE_VARIABLE,
    ["unresolvable_typearg"] = typecodes.TYPE_VARIABLE,
    ["function"] = typecodes.FUNCTION,
@@ -26797,8 +27010,8 @@ function TypeReporter:store_function(ti, rt)
       table.insert(rets, mark_array({ self:get_typenum(fnarg), nil }))
    end
    ti.rets = mark_array(rets)
-   ti.vararg = not not rt.args.is_va
-   ti.varret = not not rt.rets.is_va
+   ti.vararg = not not (rt.args.is_va or rt.args.has_pack)
+   ti.varret = not not (rt.rets.is_va or rt.rets.has_pack)
 end
 
 local function store_field(reporter, info, name, typ)
@@ -26848,7 +27061,7 @@ function TypeReporter:get_typenum(t)
          if typearg.constraint then
             tn = self:get_typenum(typearg.constraint)
          end
-         table.insert(typeargs, mark_array({ typearg.typearg, tn }))
+         table.insert(typeargs, mark_array({ (typearg.is_pack and "..." or "") .. typearg.typearg, tn }))
       end
       rt = rt.t
    end
@@ -27262,7 +27475,21 @@ local TL_DEBUG = tldebug.TL_DEBUG
 
 
 
-local types = { GenericType = {}, StringType = {}, IntegerType = {}, NumberType = {}, BooleanType = {}, BooleanContextType = {}, TypeDeclType = {}, LiteralTableItemType = {}, NominalType = {}, TypeofType = {}, SelfType = {}, ArrayType = {}, RecordType = {}, InterfaceType = {}, InvalidType = {}, UnknownType = {}, TupleType = {}, UnresolvedTypeArgType = {}, UnresolvableTypeArgType = {}, TypeVarType = {}, MapType = {}, NilType = {}, EmptyTableType = {}, UnresolvedEmptyTableValueType = {}, FunctionType = {}, UnionType = {}, TupleTableType = {}, PolyType = {}, EnumType = {} }
+local types = { GenericType = {}, StringType = {}, IntegerType = {}, NumberType = {}, BooleanType = {}, BooleanContextType = {}, TypeDeclType = {}, LiteralTableItemType = {}, NominalType = {}, TypeofType = {}, SelfType = {}, ArrayType = {}, RecordType = {}, InterfaceType = {}, InvalidType = {}, UnknownType = {}, TupleType = {}, UnresolvedTypeArgType = {}, UnresolvableTypeArgType = {}, TypeVarType = {}, PackExpansionType = {}, MapType = {}, NilType = {}, EmptyTableType = {}, UnresolvedEmptyTableValueType = {}, FunctionType = {}, UnionType = {}, TupleTableType = {}, PolyType = {}, EnumType = {} }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -27732,6 +27959,7 @@ local table_types = {
    ["typedecl"] = false,
    ["typevar"] = false,
    ["typearg"] = false,
+   ["pack_expansion"] = false,
    ["function"] = false,
    ["enum"] = false,
    ["boolean"] = false,
@@ -27882,8 +28110,9 @@ local function show_type_base(t, short, seen)
       local out = { "function(" }
       local args = {}
       for i, v in ipairs(t.args.tuple) do
+         local optional = i > t.min_arity and not (v.typename == "pack_expansion")
          table.insert(args, ((i == #t.args.tuple and t.args.is_va) and "...: " or
-         (i > t.min_arity) and "? " or
+         optional and "? " or
          "") .. show(v))
       end
       table.insert(out, table.concat(args, ", "))
@@ -27956,11 +28185,13 @@ local function show_type_base(t, short, seen)
    elseif t.typename == "typevar" then
       return show_typevar(t.typevar, "typevar")
    elseif t.typename == "typearg" then
-      local out = show_typevar(t.typearg, "typearg")
+      local out = (t.is_pack and "..." or "") .. show_typevar(t.typearg, "typearg")
       if t.constraint then
          out = out .. " is " .. show(t.constraint)
       end
       return out
+   elseif t.typename == "pack_expansion" then
+      return show(t.pattern) .. "..."
    elseif t.typename == "unresolvable_typearg" then
       return show_typevar(t.typearg, "typearg") .. " (unresolved generic)"
    elseif is_unknown(t) then
@@ -28191,6 +28422,16 @@ function types.error(msg, t1, t2, t3)
    }
 end
 
+local function fixed_arguments(args)
+   local count = #args.tuple
+   if args.has_pack then
+      for _, parameter in ipairs(args.tuple) do
+         if parameter.typename == "pack_expansion" then count = count - 1 end
+      end
+   end
+   return count
+end
+
 types.map = function(self, ty, fns)
    if no_nested_types[ty.typename] or (ty.typename == "nominal" and not ty.typevals) then
       return ty
@@ -28198,6 +28439,25 @@ types.map = function(self, ty, fns)
    local errs
    local seen = {}
    local resolve
+
+   local function resolve_list(list, same)
+      local out = {}
+      local has_pack
+      for _, t in ipairs(list) do
+         local item
+         item, same = resolve(t, same)
+         if t.typename == "pack_expansion" and item.typename == "tuple" then
+            for _, member in ipairs(item.tuple) do
+               out[#out + 1] = member
+               if member.typename == "pack_expansion" then has_pack = true end
+            end
+         else
+            out[#out + 1] = item
+            if item.typename == "pack_expansion" then has_pack = true end
+         end
+      end
+      return out, same, has_pack
+   end
 
    resolve = function(t, all_same)
 
@@ -28244,6 +28504,7 @@ types.map = function(self, ty, fns)
       elseif t.typename == "typearg" then
          local mapped = copy
          mapped.typearg = t.typearg
+         mapped.is_pack = t.is_pack
          if t.constraint then
             mapped.constraint, same = resolve(t.constraint, same)
          end
@@ -28256,6 +28517,7 @@ types.map = function(self, ty, fns)
       elseif t.typename == "typevar" then
          local mapped = copy
          mapped.typevar = t.typevar
+         mapped.is_pack = t.is_pack
          if t.constraint then
             mapped.constraint, same = resolve(t.constraint, same)
          end
@@ -28267,11 +28529,15 @@ types.map = function(self, ty, fns)
       elseif t.typename == "nominal" then
          local mapped = copy
          mapped.names = t.names
-         mapped.typevals = {}
-         for i, tf in ipairs(t.typevals) do
-            mapped.typevals[i], same = resolve(tf, same)
-         end
+         mapped.typevals, same = resolve_list(t.typevals, same)
          mapped.found = t.found
+      elseif t.typename == "pack_expansion" then
+         local mapped = copy
+         mapped.pattern, same = resolve(t.pattern, same)
+         if t.parameter then
+            mapped.parameter, same = resolve(t.parameter, same)
+         end
+         mapped.variadic = t.variadic
       elseif t.typename == "function" then
          local mapped = copy
          mapped.macroexp = t.macroexp
@@ -28281,6 +28547,12 @@ types.map = function(self, ty, fns)
          mapped.is_record_function = t.is_record_function
          mapped.args, same = resolve(t.args, same)
          mapped.rets, same = resolve(t.rets, same)
+         if t.args.has_pack then
+            local fixed = fixed_arguments(mapped.args)
+            if fixed > fixed_arguments(t.args) then
+               mapped.min_arity = fixed
+            end
+         end
          mapped.special_function_handler = t.special_function_handler
       elseif t.fields then
          local mapped = copy
@@ -28348,17 +28620,11 @@ types.map = function(self, ty, fns)
       elseif t.typename == "tupletable" then
          local mapped = copy
          mapped.inferred_at = t.inferred_at
-         mapped.types = {}
-         for i, tf in ipairs(t.types) do
-            mapped.types[i], same = resolve(tf, same)
-         end
+         mapped.types, same = resolve_list(t.types, same)
       elseif t.typename == "tuple" then
          local mapped = copy
          mapped.is_va = t.is_va
-         mapped.tuple = {}
-         for i, tf in ipairs(t.tuple) do
-            mapped.tuple[i], same = resolve(tf, same)
-         end
+         mapped.tuple, same, mapped.has_pack = resolve_list(t.tuple, same)
       elseif t.typename == "self" then
          local mapped = copy
          if t.display_type ~= nil then
@@ -28390,6 +28656,7 @@ do
             if ta.typearg == t.typevar then
                return a_type(t, "typevar", {
                   typevar = (t.typevar:gsub("@.*", "")) .. "@" .. fresh_typevar_ctr,
+                  is_pack = t.is_pack,
                   constraint = t.constraint and resolve(t.constraint, false),
                }), true
             end
@@ -28401,6 +28668,7 @@ do
             if ta.typearg == t.typearg then
                return a_type(t, "typearg", {
                   typearg = (t.typearg:gsub("@.*", "")) .. "@" .. fresh_typevar_ctr,
+                  is_pack = t.is_pack,
                   constraint = t.constraint and resolve(t.constraint, false),
                }), true
             end
@@ -28613,6 +28881,8 @@ function types.drop_constant_values(t, keep_typedecls)
                end
             end
          end
+      elseif typ.typename == "pack_expansion" then
+         return has_constant(typ.pattern, seen, in_typedecl)
       elseif typ.typename == "function" then
          return has_constant(typ.args, seen, in_typedecl) or has_constant(typ.rets, seen, in_typedecl)
       elseif typ.fields then
@@ -28736,6 +29006,7 @@ function types.drop_constant_values(t, keep_typedecls)
       elseif typ.typename == "typearg" then
          assert(copy.typename == "typearg")
          copy.typearg = typ.typearg
+         copy.is_pack = typ.is_pack
          if typ.constraint then
             copy.constraint = drop(typ.constraint, in_typedecl)
          end
@@ -28748,6 +29019,7 @@ function types.drop_constant_values(t, keep_typedecls)
       elseif typ.typename == "typevar" then
          assert(copy.typename == "typevar")
          copy.typevar = typ.typevar
+         copy.is_pack = typ.is_pack
          if typ.constraint then
             copy.constraint = drop(typ.constraint, in_typedecl)
          end
@@ -28766,6 +29038,11 @@ function types.drop_constant_values(t, keep_typedecls)
             end
          end
          copy.found = typ.found
+      elseif typ.typename == "pack_expansion" then
+         assert(copy.typename == "pack_expansion")
+         copy.pattern = drop(typ.pattern, in_typedecl)
+         copy.parameter = typ.parameter
+         copy.variadic = typ.variadic
       elseif typ.typename == "function" then
          assert(copy.typename == "function")
          copy.macroexp = typ.macroexp
@@ -28832,6 +29109,7 @@ function types.drop_constant_values(t, keep_typedecls)
       elseif typ.typename == "tuple" then
          assert(copy.typename == "tuple")
          copy.is_va = typ.is_va
+         copy.has_pack = typ.has_pack
          copy.tuple = {}
          for i, tf in ipairs(typ.tuple) do
             copy.tuple[i] = drop(tf, in_typedecl)
@@ -28886,10 +29164,18 @@ function types.typedecl_to_nominal(w, name, t, resolved)
    if def.typename == "generic" then
       typevals = {}
       for _, a in ipairs(def.typeargs) do
-         table.insert(typevals, a_type(a, "typevar", {
+         local parameter = a_type(a, "typevar", {
             typevar = a.typearg,
             constraint = a.constraint,
-         }))
+            is_pack = a.is_pack,
+         })
+         if a.is_pack then
+            table.insert(typevals, a_type(a, "pack_expansion", {
+               pattern = parameter, parameter = parameter,
+            }))
+         else
+            table.insert(typevals, parameter)
+         end
       end
    end
    local nom = a_type(w, "nominal", { names = { name } })

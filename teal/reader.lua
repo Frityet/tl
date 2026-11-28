@@ -1592,7 +1592,8 @@ local function read_trying_list(ps, i, list, read_item, ret_lookahead)
    table.insert(list, item)
    while ps.tokens[i].tk == "," and
       (not ret_lookahead or
-      (not (ps.tokens[i + 1].kind == "identifier" and
+      (ps.tokens[i + 1].tk ~= "..." and
+      not (ps.tokens[i + 1].kind == "identifier" and
       ps.tokens[i + 2] and ps.tokens[i + 2].tk == ":"))) do
 
       i = i + 1
@@ -1630,18 +1631,30 @@ local function read_anglebracket_list(ps, i, read_item)
 end
 
 local function read_typearg(ps, i)
-   local name = ps.tokens[i].tk
    local constraint
    local t = new_type(ps, i, "typeargs")
-   i = verify_kind(ps, i, "identifier")
+   if t.tk == "..." then i = i + 1 end
+   local name
+   i, name = verify_kind(ps, i, "identifier")
+   if not name then return i end
    if ps.tokens[i].tk == "is" then
       i = i + 1
       i, constraint = read_interface_name(ps, i)
    end
-   t[BLOCK_INDEXES.TYPEARG.NAME] = new_block(ps, i, "identifier")
-   t[BLOCK_INDEXES.TYPEARG.NAME].tk = name
+   t[BLOCK_INDEXES.TYPEARG.NAME] = name
    t[BLOCK_INDEXES.TYPEARG.CONSTRAINT] = constraint
    return i, t
+end
+
+local function read_type_pack_item(ps, i)
+   local pattern
+   i, pattern = read_type(ps, i)
+   if not pattern then return i end
+   if ps.tokens[i].tk == "," and ps.tokens[i + 1].tk == "..." then i = i + 1 end
+   if ps.tokens[i].tk ~= "..." then return i, pattern end
+   local expansion = new_type(ps, i, "pack_expansion")
+   expansion[1] = pattern
+   return i + 1, expansion
 end
 
 local function read_return_types(ps, i)
@@ -1755,7 +1768,7 @@ local function read_simple_type_or_nominal(ps, i)
 
    if ps.tokens[i].tk == "<" then
       local t
-      i, t = read_anglebracket_list(ps, i, read_type)
+      i, t = read_anglebracket_list(ps, i, read_type_pack_item)
       table.insert(typ, t)
    end
    return i, typ
@@ -1803,32 +1816,35 @@ local function read_base_type(ps, i)
       local istart = i
       i = i + 1
       local t
-      i, t = read_type(ps, i)
+      i, t = read_type_pack_item(ps, i)
       if not t then
          return i
       end
-      if ps.tokens[i].tk == "}" then
+      if ps.tokens[i].tk == "}" and t.kind ~= "pack_expansion" then
          local decl = new_type(ps, istart, "array_type")
          decl[BLOCK_INDEXES.ARRAY_TYPE.ELEMENT] = t
          end_at(decl, ps.tokens[i])
          i = verify_tk(ps, i, "}")
          return i, decl
-      elseif ps.tokens[i].tk == "," then
+      elseif ps.tokens[i].tk == "," or (ps.tokens[i].tk == "}" and t.kind == "pack_expansion") then
          local decl = new_type(ps, istart, "type_list")
          decl[1] = t
          local n = 2
-         repeat
+         while ps.tokens[i].tk == "," do
             i = i + 1
-            i, decl[n] = read_type(ps, i)
+            i, decl[n] = read_type_pack_item(ps, i)
             if not decl[n] then
                break
             end
             n = n + 1
-         until ps.tokens[i].tk ~= ","
+         end
          end_at(decl, ps.tokens[i])
          i = verify_tk(ps, i, "}")
          return i, decl
       elseif ps.tokens[i].tk == ":" then
+         if t.kind == "pack_expansion" then
+            return fail(ps, i, "A map key must be a single type.")
+         end
          local decl = new_type(ps, istart, "map_type")
          i = i + 1
          decl[BLOCK_INDEXES.MAP_TYPE.KEYS] = t

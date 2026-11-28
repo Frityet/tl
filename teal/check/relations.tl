@@ -25,6 +25,7 @@ local type InvalidType = types.InvalidType
 local type TupleType = types.TupleType
 local type TypeArgType = types.TypeArgType
 local type TypeVarType = types.TypeVarType
+local type PackExpansionType = types.PackExpansionType
 local type MapType = types.MapType
 local type EmptyTableType = types.EmptyTableType
 local type UnresolvedEmptyTableValueType = types.UnresolvedEmptyTableValueType
@@ -454,7 +455,15 @@ local emptytable_relations: {TypeName:CompareTypes} = {
    end,
 }
 
+local function same_pack_expansion(ck: TypeChecker, a: PackExpansionType, b: PackExpansionType): boolean, {Error}
+   if not a.parameter or not b.parameter or a.parameter.typevar ~= b.parameter.typevar then
+      return false
+   end
+   return ck:same_type(a.pattern, b.pattern)
+end
+
 relations.eqtype_relations = {
+   ["pack_expansion"] = { ["pack_expansion"] = same_pack_expansion },
    -- nil has higher dispatch priority than typevar. Explicit rules are needed
    -- so invariant generic arguments can infer nil in either direction.
    ["nil"] = {
@@ -655,6 +664,7 @@ local function subtype_array(ck: TypeChecker, a: ArrayLikeType, b: ArrayLikeType
 end
 
 relations.subtype_relations = {
+   ["pack_expansion"] = { ["pack_expansion"] = same_pack_expansion },
    ["nil"] = {
       ["*"] = nil_subtype,
    },
@@ -983,7 +993,7 @@ relations.subtype_relations = {
    },
    ["typearg"] = {
       ["typearg"] = function(_ck: TypeChecker, a: TypeArgType, b: TypeArgType): boolean, {Error}
-         return a.typearg == b.typearg
+         return a.typearg == b.typearg and (not not a.is_pack) == (not not b.is_pack)
       end,
       ["*"] = function(ck: TypeChecker, a: TypeArgType, b: Type): boolean, {Error}
          if a.constraint then

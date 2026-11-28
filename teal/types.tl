@@ -22,6 +22,7 @@ local record types
       "typedecl"
       "typevar"
       "typearg"
+      "pack_expansion"
       "function"
       "array"
       "map"
@@ -238,6 +239,7 @@ local record types
       where self.typename == "tuple"
 
       is_va: boolean
+      has_pack: boolean
       tuple: {Type}
    end
 
@@ -247,6 +249,7 @@ local record types
 
       typearg: string
       constraint: Type
+      is_pack: boolean
    end
 
    record UnresolvedTypeArgType
@@ -267,6 +270,16 @@ local record types
 
       typevar: string
       constraint: Type
+      is_pack: boolean
+   end
+
+   record PackExpansionType
+      is FirstOrderType
+      where self.typename == "pack_expansion"
+
+      pattern: Type
+      parameter: TypeVarType
+      variadic: boolean
    end
 
    record MapType
@@ -420,6 +433,7 @@ local type TupleType = types.TupleType
 local type TypeArgType = types.TypeArgType
 local type UnresolvableTypeArgType = types.UnresolvableTypeArgType
 local type TypeVarType = types.TypeVarType
+local type PackExpansionType = types.PackExpansionType
 local type MapType = types.MapType
 local type NilType = types.NilType
 local type EmptyTableType = types.EmptyTableType
@@ -483,6 +497,7 @@ local table_types <total>: {TypeName:boolean} = {
    ["typedecl"] = false,
    ["typevar"] = false,
    ["typearg"] = false,
+   ["pack_expansion"] = false,
    ["function"] = false,
    ["enum"] = false,
    ["boolean"] = false,
@@ -633,8 +648,9 @@ local function show_type_base(t: Type, short: boolean, seen: {Type:string}): str
       local out: {string} = {"function("}
       local args = {}
       for i, v in ipairs(t.args.tuple) do
+         local optional = i > t.min_arity and not (v is PackExpansionType)
          table.insert(args, ((i == #t.args.tuple and t.args.is_va) and "...: "
-                            or (i > t.min_arity) and "? "
+                            or optional and "? "
                             or "") .. show(v))
       end
       table.insert(out, table.concat(args, ", "))
@@ -707,11 +723,13 @@ local function show_type_base(t: Type, short: boolean, seen: {Type:string}): str
    elseif t is TypeVarType then
       return show_typevar(t.typevar, "typevar")
    elseif t is TypeArgType then
-      local out = show_typevar(t.typearg, "typearg")
+      local out = (t.is_pack and "..." or "") .. show_typevar(t.typearg, "typearg")
       if t.constraint then
          out = out .. " is " .. show(t.constraint)
       end
       return out
+   elseif t is PackExpansionType then
+      return show(t.pattern) .. "..."
    elseif t is UnresolvableTypeArgType then
       return show_typevar(t.typearg, "typearg") .. " (unresolved generic)"
    elseif is_unknown(t) then
@@ -942,6 +960,16 @@ function types.error(msg: string, t1: Type, t2?: Type, t3?: Type): Error
    }
 end
 
+local function fixed_arguments(args: TupleType): integer
+   local count = #args.tuple
+   if args.has_pack then
+      for _, parameter in ipairs(args.tuple) do
+         if parameter is PackExpansionType then count = count - 1 end
+      end
+   end
+   return count
+end
+
 types.map = function<S>(self: S, ty: Type, fns: types.TypeFunctionMap<S>): Type, {Error}
    if no_nested_types[ty.typename] or (ty is NominalType and not ty.typevals) then
       return ty
@@ -949,6 +977,25 @@ types.map = function<S>(self: S, ty: Type, fns: types.TypeFunctionMap<S>): Type,
    local errs: {Error}
    local seen: {Type:Type} = {}
    local resolve: function<T is Type>(t: T, all_same: boolean): T, boolean
+
+   local function resolve_list<T is Type>(list: {T}, same: boolean): {T}, boolean, boolean
+      local out: {T} = {}
+      local has_pack: boolean
+      for _, t in ipairs(list) do
+         local item: Type
+         item, same = resolve(t, same)
+         if t.typename == "pack_expansion" and item is TupleType then
+            for _, member in ipairs(item.tuple) do
+               out[#out + 1] = member as T
+               if member is PackExpansionType then has_pack = true end
+            end
+         else
+            out[#out + 1] = item as T
+            if item is PackExpansionType then has_pack = true end
+         end
+      end
+      return out, same, has_pack
+   end
 
    resolve = function<T is Type>(t: T, all_same: boolean): T, boolean
       -- Keep leaf types in the original graph.
@@ -995,6 +1042,7 @@ types.map = function<S>(self: S, ty: Type, fns: types.TypeFunctionMap<S>): Type,
       elseif t is TypeArgType then
          local mapped = copy as TypeArgType
          mapped.typearg = t.typearg
+         mapped.is_pack = t.is_pack
          if t.constraint then
             mapped.constraint, same = resolve(t.constraint, same)
          end
@@ -1007,6 +1055,7 @@ types.map = function<S>(self: S, ty: Type, fns: types.TypeFunctionMap<S>): Type,
       elseif t is TypeVarType then
          local mapped = copy as TypeVarType
          mapped.typevar = t.typevar
+         mapped.is_pack = t.is_pack
          if t.constraint then
             mapped.constraint, same = resolve(t.constraint, same)
          end
@@ -1018,11 +1067,15 @@ types.map = function<S>(self: S, ty: Type, fns: types.TypeFunctionMap<S>): Type,
       elseif t is NominalType then
          local mapped = copy as NominalType
          mapped.names = t.names
-         mapped.typevals = {}
-         for i, tf in ipairs(t.typevals) do
-            mapped.typevals[i], same = resolve(tf, same)
-         end
+         mapped.typevals, same = resolve_list(t.typevals, same)
          mapped.found = t.found
+      elseif t is PackExpansionType then
+         local mapped = copy as PackExpansionType
+         mapped.pattern, same = resolve(t.pattern, same)
+         if t.parameter then
+            mapped.parameter, same = resolve(t.parameter, same)
+         end
+         mapped.variadic = t.variadic
       elseif t is FunctionType then
          local mapped = copy as FunctionType
          mapped.macroexp = t.macroexp
@@ -1032,6 +1085,12 @@ types.map = function<S>(self: S, ty: Type, fns: types.TypeFunctionMap<S>): Type,
          mapped.is_record_function = t.is_record_function
          mapped.args, same = resolve(t.args, same) as (TupleType, boolean)
          mapped.rets, same = resolve(t.rets, same) as (TupleType, boolean)
+         if t.args.has_pack then
+            local fixed = fixed_arguments(mapped.args)
+            if fixed > fixed_arguments(t.args) then
+               mapped.min_arity = fixed
+            end
+         end
          mapped.special_function_handler = t.special_function_handler
       elseif t is RecordLikeType then
          local mapped = copy as RecordLikeType
@@ -1099,17 +1158,11 @@ types.map = function<S>(self: S, ty: Type, fns: types.TypeFunctionMap<S>): Type,
       elseif t is TupleTableType then
          local mapped = copy as TupleTableType
          mapped.inferred_at = t.inferred_at
-         mapped.types = {}
-         for i, tf in ipairs(t.types) do
-            mapped.types[i], same = resolve(tf, same)
-         end
+         mapped.types, same = resolve_list(t.types, same)
       elseif t is TupleType then
          local mapped = copy as TupleType
          mapped.is_va = t.is_va
-         mapped.tuple = {}
-         for i, tf in ipairs(t.tuple) do
-            mapped.tuple[i], same = resolve(tf, same)
-         end
+         mapped.tuple, same, mapped.has_pack = resolve_list(t.tuple, same)
       elseif t is SelfType then
          local mapped = copy as SelfType
          if t.display_type ~= nil then
@@ -1141,6 +1194,7 @@ do
             if ta.typearg == t.typevar then
                return a_type(t, "typevar", {
                   typevar = (t.typevar:gsub("@.*", "")) .. "@" .. fresh_typevar_ctr,
+                  is_pack = t.is_pack,
                   constraint = t.constraint and resolve(t.constraint, false),
                } as TypeVarType), true
             end
@@ -1152,6 +1206,7 @@ do
             if ta.typearg == t.typearg then
                return a_type(t, "typearg", {
                   typearg = (t.typearg:gsub("@.*", "")) .. "@" .. fresh_typevar_ctr,
+                  is_pack = t.is_pack,
                   constraint = t.constraint and resolve(t.constraint, false),
                } as TypeArgType), true
             end
@@ -1364,6 +1419,8 @@ function types.drop_constant_values(t: Type, keep_typedecls: boolean): Type
                end
             end
          end
+      elseif typ is PackExpansionType then
+         return has_constant(typ.pattern, seen, in_typedecl)
       elseif typ is FunctionType then
          return has_constant(typ.args, seen, in_typedecl) or has_constant(typ.rets, seen, in_typedecl)
       elseif typ is RecordLikeType then
@@ -1487,6 +1544,7 @@ function types.drop_constant_values(t: Type, keep_typedecls: boolean): Type
       elseif typ is TypeArgType then
          assert(copy is TypeArgType)
          copy.typearg = typ.typearg
+         copy.is_pack = typ.is_pack
          if typ.constraint then
             copy.constraint = drop(typ.constraint, in_typedecl)
          end
@@ -1499,6 +1557,7 @@ function types.drop_constant_values(t: Type, keep_typedecls: boolean): Type
       elseif typ is TypeVarType then
          assert(copy is TypeVarType)
          copy.typevar = typ.typevar
+         copy.is_pack = typ.is_pack
          if typ.constraint then
             copy.constraint = drop(typ.constraint, in_typedecl)
          end
@@ -1517,6 +1576,11 @@ function types.drop_constant_values(t: Type, keep_typedecls: boolean): Type
             end
          end
          copy.found = typ.found
+      elseif typ is PackExpansionType then
+         assert(copy is PackExpansionType)
+         copy.pattern = drop(typ.pattern, in_typedecl)
+         copy.parameter = typ.parameter
+         copy.variadic = typ.variadic
       elseif typ is FunctionType then
          assert(copy is FunctionType)
          copy.macroexp = typ.macroexp
@@ -1583,6 +1647,7 @@ function types.drop_constant_values(t: Type, keep_typedecls: boolean): Type
       elseif typ is TupleType then
          assert(copy is TupleType)
          copy.is_va = typ.is_va
+         copy.has_pack = typ.has_pack
          copy.tuple = {}
          for i, tf in ipairs(typ.tuple) do
             copy.tuple[i] = drop(tf, in_typedecl)
@@ -1632,15 +1697,23 @@ function types.show_arity(f: FunctionType): string
 end
 
 function types.typedecl_to_nominal(w: Where, name: string, t: TypeDeclType, resolved?: Type): Type
-   local typevals: {TypeVarType}
+   local typevals: {FirstClassType}
    local def = t.def
    if def is GenericType then
       typevals = {}
       for _, a in ipairs(def.typeargs) do
-         table.insert(typevals, a_type(a, "typevar", {
+         local parameter = a_type(a, "typevar", {
             typevar = a.typearg,
             constraint = a.constraint,
-         } as TypeVarType))
+            is_pack = a.is_pack,
+         } as TypeVarType)
+         if a.is_pack then
+            table.insert(typevals, a_type(a, "pack_expansion", {
+               pattern = parameter, parameter = parameter,
+            } as PackExpansionType))
+         else
+            table.insert(typevals, parameter)
+         end
       end
    end
    local nom = a_type(w, "nominal", { names = { name } } as NominalType)

@@ -149,6 +149,7 @@ local block = { Block = {} }
 
 
 
+
 local BLOCK_INDEXES = {
    PRAGMA = {
       KEY = 1,
@@ -475,6 +476,7 @@ local BLOCK_KINDS = {
    ["typedecl"] = true,
    ["tuple_type"] = true,
    ["nominal_type"] = true,
+   ["pack_expansion"] = true,
    ["typeof_type"] = true,
    ["map_type"] = true,
    ["array_type"] = true,
