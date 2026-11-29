@@ -7355,6 +7355,10 @@ local function special_pcall_xpcall(self, node, a, b, argdelta)
    if rets.typename == "invalid" then
       return rets
    end
+   if #rets.tuple == 0 then
+
+      return a_type(node, "tuple", { tuple = { bool, a_type(node, "any", {}) } })
+   end
    table.insert(rets.tuple, 1, bool)
    return rets
 end
@@ -9023,18 +9027,21 @@ local function contextualize_function(self, node, signature)
    node.inferred_rets = nil
    local expected = contextual_function(self, signature)
    if not node.has_return_annotation and (node.short_function or expected) then
-      local unresolved_returns = false
+      local infer_returns = not expected
       if expected then
-         types.map(self, expected.rets, {
-            ["typevar"] = function(ctx, typ)
-               if not ctx:find_var_type(typ.typevar) then unresolved_returns = true end
-               return typ, false
-            end,
-         })
+         local rets = expected.rets
+
+         infer_returns = rets.is_va and #rets.tuple == 1 and rets.tuple[1].typename == "any"
+         if not infer_returns then
+            types.map(self, rets, {
+               ["typevar"] = function(ctx, typ)
+                  if not ctx:find_var_type(typ.typevar) then infer_returns = true end
+                  return typ, false
+               end,
+            })
+         end
       end
-
-
-      node.infer_returns = not expected or unresolved_returns
+      node.infer_returns = infer_returns
       if expected and not node.infer_returns then node.rets = expected.rets
       else node.rets = a_vararg(node, { a_type(node, "any", {}) }) end
    end

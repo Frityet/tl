@@ -104,6 +104,10 @@ local function special_pcall_xpcall(self, node, a, b, argdelta)
    if rets.typename == "invalid" then
       return rets
    end
+   if #rets.tuple == 0 then
+
+      return a_type(node, "tuple", { tuple = { bool, a_type(node, "any", {}) } })
+   end
    table.insert(rets.tuple, 1, bool)
    return rets
 end

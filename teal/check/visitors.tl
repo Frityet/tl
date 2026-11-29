@@ -1000,18 +1000,21 @@ local function contextualize_function(self: Context, node: Node, signature: Type
    node.inferred_rets = nil
    local expected = contextual_function(self, signature)
    if not node.has_return_annotation and (node.short_function or expected) then
-      local unresolved_returns = false
+      local infer_returns = not expected
       if expected then
-         types.map(self, expected.rets, {
-            ["typevar"] = function(ctx: Context, typ: TypeVarType): Type, boolean
-               if not ctx:find_var_type(typ.typevar) then unresolved_returns = true end
-               return typ, false
-            end,
-         })
+         local rets = expected.rets
+         -- An unrestricted return list accepts the types inferred from the body.
+         infer_returns = rets.is_va and #rets.tuple == 1 and rets.tuple[1].typename == "any"
+         if not infer_returns then
+            types.map(self, rets, {
+               ["typevar"] = function(ctx: Context, typ: TypeVarType): Type, boolean
+                  if not ctx:find_var_type(typ.typevar) then infer_returns = true end
+                  return typ, false
+               end,
+            })
+         end
       end
-      -- A callback's unresolved result belongs to the enclosing call. Infer
-      -- it from the body instead of treating it as a declared return type.
-      node.infer_returns = not expected or unresolved_returns
+      node.infer_returns = infer_returns
       if expected and not node.infer_returns then node.rets = expected.rets
       else node.rets = a_vararg(node, { a_type(node, "any", {}) }) end
    end

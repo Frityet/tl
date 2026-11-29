@@ -104,6 +104,10 @@ local function special_pcall_xpcall(self: NodeChecker, node: Node, a: FunctionTy
    if rets is InvalidType then
       return rets
    end
+   if #rets.tuple == 0 then
+      -- Even a function with no success results can produce an error value.
+      return a_tuple(node, { bool, a_type(node, "any", {}) })
+   end
    table.insert(rets.tuple, 1, bool)
    return rets
 end

@@ -81,6 +81,28 @@ describe("pcall", function()
       { msg = "xyz: got boolean, expected number" }
    }))
 
+   it("infers the results of a short function calling a method", util.check([[
+      --#pragma strict_nil on
+      local record Reader end
+      function Reader:read(): string, integer
+         return "hello", 42
+      end
+
+      local ok, text, count = pcall(|| -> Reader:read())
+      if ok then
+         local upper: string = text:upper()
+         local next_count: integer = count + 1
+         print(upper, next_count)
+      end
+   ]]))
+
+   it("allows reading an error when the function has no return values", util.check([[
+      local ok, err = pcall(function() error("failed") end)
+      if not ok then
+         print(err)
+      end
+   ]]))
+
    it("does not warn when passed a method as the first argument", util.check_warnings([[
       local record Text
          text: string

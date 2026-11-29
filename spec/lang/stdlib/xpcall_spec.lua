@@ -108,6 +108,16 @@ describe("xpcall", function()
       { msg = "xyz: got boolean, expected number" }
    }))
 
+   it("infers the results of an unannotated inline function through an alias", util.check([[
+      --#pragma strict_nil on
+      local protect = xpcall
+      local ok, answer = protect(function() return "hello" end, tostring)
+      if ok then
+         local upper: string = answer:upper()
+         print(upper)
+      end
+   ]]))
+
    it("#only type checks the message handler", util.check_type_error([[
       local function f(a: string, b: number)
       end
