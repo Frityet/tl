@@ -12,6 +12,7 @@ local TL_DEBUG = tldebug.TL_DEBUG
 
 
 
+local targets = require("teal.gen.targets")
 local types = require("teal.types")
 
 
@@ -1564,20 +1565,7 @@ visit_node.cbs = {
          local return_var = self:find_var("@return", "check_only")
          local short = return_var and return_var.declared_at
          if short and short.infer_returns then
-            local previous = short.inferred_rets
-            if not previous then
-               short.inferred_rets = drop_constant_values(got, false)
-            else
-               local merged = a_type(node, "tuple", { tuple = {} })
-               local n = math.max(#previous.tuple, #got_t)
-               for i = 1, n do
-                  local a = previous.tuple[i] or (previous.is_va and previous.tuple[#previous.tuple]) or a_type(node, "nil", {})
-                  local b = got_t[i] or (got.is_va and got_t[n_got]) or a_type(node, "nil", {})
-                  merged.tuple[i] = unite(node, { a, b }, true, not self.feat_strict_nil)
-               end
-               merged.is_va = previous.is_va or got.is_va
-               short.inferred_rets = merged
-            end
+            short.inferred_rets = types.merge_results(node, short.inferred_rets, got, not self.feat_strict_nil)
             return NONE
          end
          local expected = self:find_var_type("@return")
@@ -1893,6 +1881,7 @@ visit_node.cbs = {
             min_arity = self.feat_arity and node.min_arity or 0,
             args = args,
             rets = self.get_rets(rets),
+            yields = node.inferred_yields,
          }))
 
          self:add_var(node, node.name.tk, t, node.lj_const and "const" or nil, nil, function_has_explicit_types(node.args, node.rets))
@@ -1969,6 +1958,7 @@ visit_node.cbs = {
             min_arity = self.feat_arity and node.min_arity or 0,
             args = args,
             rets = self.get_rets(rets),
+            yields = node.inferred_yields,
          })))
 
          return NONE
@@ -2161,6 +2151,7 @@ visit_node.cbs = {
             min_arity = self.feat_arity and node.min_arity or 0,
             args = args,
             rets = self.get_rets(rets),
+            yields = node.inferred_yields,
          }))
       end,
    },
@@ -2917,6 +2908,10 @@ visit_node.cbs["continue"] = {
 }
 
 local function after_literal(self, node)
+   if node.luajit_literal then
+      local _, err = targets.number_literal(node.tk, self.env.opts.gen_target)
+      if err then self:add_error(node, err) end
+   end
    self.fdb:set_truthy(node)
    local t = a_type(node, node.kind, {})
    if node.kind == "number" then

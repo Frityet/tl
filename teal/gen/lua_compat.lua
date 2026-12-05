@@ -66,10 +66,8 @@ local function add_compat_entries(program, used_set, gen_compat)
          load_code(name, "local _tl_table_unpack = unpack or table.unpack")
       elseif name == "table.pack" then
          load_code(name, [[local _tl_table_pack = table.pack or function(...) return { n = select("#", ...), ... } end]])
-      elseif name == "bit32" then
-         load_code(name, "local bit32 = bit32; if not bit32 then local pb, mb = pcall(require, 'bit'); if pb then bit32 = mb else local p, m = " .. req("bit32") .. "; if p then bit32 = m end end end")
       elseif name == "mt" then
-         load_code(name, "local _tl_mt = function(m, s, a, b) return (getmetatable(s == 1 and a or b)[m](a, b) end")
+         load_code(name, "local _tl_mt = function(m, s, a, b) return (getmetatable(s == 1 and a or b)[m](a, b)) end")
       elseif name == "math.maxinteger" then
          load_code(name, "local _tl_math_maxinteger = math.maxinteger or math.pow(2,53)")
       elseif name == "math.mininteger" then
@@ -241,14 +239,9 @@ local function adjust_code(ast, needs_compat, gen_compat, gen_target)
                   end
                end
 
-            elseif node.op.op == "~" and node.op.arity == 1 and gen_target == "5.1" then
-               if node.op.meta_on_operand then
-                  needs_compat["mt"] = true
-                  convert_node_to_compat_mt_call(node, unop_to_metamethod[node.op.op], 1, node.e1)
-               else
-                  needs_compat["bit32"] = true
-                  convert_node_to_compat_call(node, "bit32", "bnot", node.e1)
-               end
+            elseif node.op.op == "~" and node.op.arity == 1 and gen_target == "5.1" and node.op.meta_on_operand then
+               needs_compat["mt"] = true
+               convert_node_to_compat_mt_call(node, unop_to_metamethod[node.op.op], 1, node.e1)
             elseif node.op.op == "//" and (gen_target == "5.1" or gen_target == "luajit") then
                if node.op.meta_on_operand then
                   needs_compat["mt"] = true
@@ -257,18 +250,9 @@ local function adjust_code(ast, needs_compat, gen_compat, gen_target)
                   local div = node_at(node, { kind = "op", op = parser.operator(node, 2, "/"), e1 = node.e1, e2 = node.e2 })
                   convert_node_to_compat_call(node, "math", "floor", div)
                end
-            elseif bit_operators[node.op.op] and gen_target == "5.1" then
-               if node.compound_value then
-                  if not node.op.meta_on_operand then
-                     needs_compat["bit32"] = true
-                  end
-               elseif node.op.meta_on_operand then
-                  needs_compat["mt"] = true
-                  convert_node_to_compat_mt_call(node, binop_to_metamethod[node.op.op], node.op.meta_on_operand, node.e1, node.e2)
-               else
-                  needs_compat["bit32"] = true
-                  convert_node_to_compat_call(node, "bit32", bit_operators[node.op.op], node.e1, node.e2)
-               end
+            elseif bit_operators[node.op.op] and gen_target == "5.1" and node.op.meta_on_operand and not node.compound_value then
+               needs_compat["mt"] = true
+               convert_node_to_compat_mt_call(node, binop_to_metamethod[node.op.op], node.op.meta_on_operand, node.e1, node.e2)
             end
          end,
       }

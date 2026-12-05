@@ -1586,6 +1586,14 @@ do
          self.errs:collect(errs)
       end
 
+      if not errs and f and f.yields then
+         local yielded, yield_errors = self:resolve_typevars(f.yields)
+         if yield_errors then
+            self.errs:collect(yield_errors)
+         elseif yielded.typename == "tuple" then
+            self:record_yields(node, yielded)
+         end
+      end
       if g then
          mark_invalid_typeargs(self, typeargs)
       end
@@ -2054,9 +2062,19 @@ function Context:add_global(node, varname, valtype, is_assigning)
    return var
 end
 
+function Context:record_yields(node, values)
+   local scope = self:find_var("@return", "check_only")
+   local body = scope and scope.declared_at
+   if body then
+      body.inferred_yields = types.merge_results(node, body.inferred_yields, values, not self.feat_strict_nil)
+   end
+end
+
 function Context:add_internal_function_variables(node, args, keep_literal)
    self:add_var(nil, "@is_va", a_type(node, args.is_va and "any" or "nil", {}))
-   self:add_var((node.short_function or node.infer_returns) and node or nil, "@return", node.rets or a_type(node, "tuple", { tuple = {} }), nil, nil, keep_literal)
+   node.inferred_yields = nil
+   local returns = self:add_var((node.short_function or node.infer_returns) and node or nil, "@return", node.rets or a_type(node, "tuple", { tuple = {} }), nil, nil, keep_literal)
+   returns.declared_at = node
 
    if node.typeargs then
       for _, t in ipairs(node.typeargs) do

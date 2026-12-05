@@ -249,6 +249,9 @@ do
          table_t.fields["unpack"].needs_compat = true
 
 
+         local coroutine_t = (stdlib_globals["coroutine"].t).def
+         set_special_function(coroutine_t.fields["yield"], "coroutine.yield")
+         set_special_function(coroutine_t.fields["wrap"], "coroutine.wrap")
          set_special_function(table_t.fields["unpack"], "table.unpack")
 
          local string_t = (stdlib_globals["string"].t).def

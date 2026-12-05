@@ -1,5 +1,4 @@
-local tables = require("auxlib.tables")
-local macro (|>)! = tables.(|>)!
+local macro (|>)! = require("auxlib.operators").(|>)!
 
 local record Math end
 

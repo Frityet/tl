@@ -19,8 +19,9 @@ adapters also need their native Lua packages at run time.
 | [`auxlib.database.sqlite`](database_sqlite.md) | Open a SQLite connection with `lsqlite3`. |
 | [`auxlib.ffi`](ffi.md) | Declare typed bindings for LuaJIT FFI. |
 | [`auxlib.format`](format.md) | Interpolate Teal expressions in strings. |
+| [`auxlib.iterator`](iterator.md) | Transform and consume Lua iterators and wrapped generators. |
 | [`auxlib.math`](math.md) | Clamp, interpolate, and ease numeric values. |
 | [`auxlib.Object`](object.md) | Add a type tag and method lookup to a record. |
+| [`auxlib.operators`](operators.md) | Pipe values and bind fields to locals. |
 | [`auxlib.struct`](struct.md) | Build records with constructors and property validation. |
-| [`auxlib.tables`](tables.md) | Process arrays and maps and compose operations. |
 | [`auxlib.testing`](testing.md) | Run test suites and report results. |

@@ -228,6 +228,52 @@ local function compare_or_infer_typevar(ck, typevar, a, b, cmp)
    end
 end
 
+
+
+local function infer_tail(ck, pattern, actual)
+   local last = pattern[#pattern]
+   if not (last and last.typename == "pack_expansion" and last.parameter) then return pattern end
+   local item = last.pattern
+   if not (item.typename == "typevar") then return pattern end
+   local name = last.parameter.typevar
+   local var = ck:find_var(name, "check_only")
+   if not var then return pattern end
+   local binding = var.t
+   if binding.typename == "unresolved_typearg" then
+      if #actual < #pattern - 1 then return pattern end
+      local members = {}
+      for i = #pattern, #actual do
+         local member = actual[i]
+         if member.typename == "pack_expansion" and member.parameter and member.parameter.typevar == name then
+            return pattern
+         end
+         local constraint = last.parameter.constraint
+         if constraint and not ck:is_a(member, constraint) then
+            return pattern, { types.error("Type pack argument %s does not satisfy %s.", member, constraint) }
+         end
+         members[#members + 1] = member
+      end
+      binding = a_type(last, "tuple", { tuple = members })
+      ck:add_implied_var(name, binding)
+   end
+   if not (binding.typename == "tuple") then return pattern end
+   if #actual ~= #pattern - 1 + #binding.tuple then
+      return pattern, { errors.new("different numbers of elements in type pack") }
+   end
+   local out = {}
+   for i = 1, #pattern - 1 do out[i] = pattern[i] end
+   for _, member in ipairs(binding.tuple) do out[#out + 1] = member end
+   return out
+end
+
+local function match_packs(ck, a, b)
+   local errs
+   b, errs = infer_tail(ck, b, a)
+   if errs then return a, b, errs end
+   a, errs = infer_tail(ck, a, b)
+   return a, b, errs
+end
+
 local function subtype_record(ck, a, b)
    if a.elements and b.elements then
       if not ck:is_a(a.elements, b.elements) then
@@ -407,21 +453,32 @@ do
          return fail_nominals(ck, t1, t2)
       end
 
-      if t1.typevals == nil and t2.typevals == nil then
-         return true
+      if not t1.typevals or not t2.typevals then
+         if not t1.typevals and not t2.typevals then return true end
+
+
+         local declaration = t1.found or t2.found or ck:find_type(t1.names)
+         local generic = declaration and declaration.def
+         local last = generic and generic.typename == "generic" and generic.typeargs[#generic.typeargs]
+         if not (last and last.is_pack) then return true end
       end
 
-      if t1.typevals and t2.typevals and #t1.typevals == #t2.typevals then
-         local errs = {}
-         for i = 1, #t1.typevals do
-            local _, typeval_errs = ck:same_type(t1.typevals[i], t2.typevals[i])
-            ck:add_errors_prefixing(nil, typeval_errs, "type parameter <" .. show_type(t2.typevals[i]) .. ">: ", errs)
-         end
-         return errors.any(errs)
+      local left, right = t1.typevals or {}, t2.typevals or {}
+      local le, re = left[#left], right[#right]
+      if (le and le.typename == "pack_expansion") or (re and re.typename == "pack_expansion") then
+         local pack_errors
+         left, right, pack_errors = match_packs(ck, left, right)
+         if pack_errors then return false, pack_errors end
       end
-
-
-      return true
+      if #left ~= #right then
+         return false, { errors.new("different numbers of type arguments") }
+      end
+      local errs = {}
+      for i = 1, #left do
+         local _, typeval_errs = ck:same_type(left[i], right[i])
+         ck:add_errors_prefixing(nil, typeval_errs, "type parameter <" .. show_type(right[i]) .. ">: ", errs)
+      end
+      return errors.any(errs)
    end
 end
 
@@ -954,6 +1011,11 @@ relations.subtype_relations = {
          local errs = {}
 
          local aa, ba = a.args.tuple, b.args.tuple
+         if a.args.has_pack or b.args.has_pack then
+            local pack_errors
+            aa, ba, pack_errors = match_packs(ck, aa, ba)
+            if pack_errors then return false, pack_errors end
+         end
          if (not b.args.is_va) and (ck.feat_arity and (#aa > #ba and a.min_arity > b.min_arity)) then
             table.insert(errs, types.error("incompatible number of arguments: got " .. show_arity(a) .. " %s, expected " .. show_arity(b) .. " %s", a.args, b.args))
          else
@@ -967,6 +1029,11 @@ relations.subtype_relations = {
          end
 
          local ar, br = a.rets.tuple, b.rets.tuple
+         if a.rets.has_pack or b.rets.has_pack then
+            local pack_errors
+            ar, br, pack_errors = match_packs(ck, ar, br)
+            if pack_errors then return false, pack_errors end
+         end
          local diff_by_va = #br - #ar == 1 and b.rets.is_va
          if #ar < #br and not diff_by_va then
             table.insert(errs, types.error("incompatible number of returns: got " .. #ar .. " %s, expected " .. #br .. " %s", a.rets, b.rets))

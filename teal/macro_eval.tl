@@ -494,8 +494,12 @@ local function compile_local_macro(mb: Block, filename: string, read_lang: Block
          host_name = "__teal_operator_macro"
          (mast as ParserNode)[1].name.tk = host_name
       end
-      local code = lua_generator.generate(mast as ParserNode, macro_gen_target, lua_generator.fast_opts)
-      chunk, load_err = load(code .. "\nreturn " .. host_name, name, "t", env.sandbox)
+      local code, gen_err = lua_generator.generate(mast as ParserNode, macro_gen_target, lua_generator.fast_opts)
+      if code then
+         chunk, load_err = load(code .. "\nreturn " .. host_name, name, "t", env.sandbox)
+      else
+         load_err = gen_err
+      end
       if chunk then
          cache_compiled_macro(cache_key, snapshot, string.dump(chunk), snapshot_size)
       end

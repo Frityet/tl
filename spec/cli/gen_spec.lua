@@ -258,20 +258,22 @@ describe("tl gen", function()
 
             local x = 2 // 3
             local y = 2 << 3
+            return x, y
          ]])
          local pd = popen_tl("gen", "--gen-target=5.1", name)
          local output = pd:read("*a")
          util.assert_popen_close(0, pd:close())
          local lua_name = tl_to_lua(name)
          assert.match("Wrote: " .. lua_name, output, 1, true)
-         util.assert_line_by_line([[
-            local bit32 = bit32; if not bit32 then local p, m = pcall(require, 'bit32'); if p then bit32 = m end end
-            local x = math.floor(2 / 3)
-            local y = bit32.lshift(2, 3)
-         ]], util.read_file(lua_name))
+         local code = util.read_file(lua_name)
+         assert.not_matches("<<", code, 1, true)
+         assert.not_matches("//", code, 1, true)
+         local f = assert(loadstring(code))
+         setfenv(f, { math = math })
+         assert.same({0, 16}, {f()})
       end)
 
-      it("with --no-check generates bit32 operations even for invalid variables (regression test for #673)", function()
+      it("with --no-check lowers bit operations even for invalid variables (regression test for #673)", function()
          local name = util.write_tmp_file(finally, [[
 
             local foo = require("nonexisting")
@@ -284,13 +286,12 @@ describe("tl gen", function()
          util.assert_popen_close(0, pd:close())
          local lua_name = tl_to_lua(name)
          assert.match("Wrote: " .. lua_name, output, 1, true)
-         util.assert_line_by_line([[
-            local bit32 = bit32; if not bit32 then local p, m = pcall(require, 'bit32'); if p then bit32 = m end end
-            local foo = require("nonexisting")
-            local y = bit32.bor(2, (bit32.lshift(foo.wat, 9)))
-            local x = bit32.bnot(y)
-            local z = math.floor(aa / bb)
-         ]], util.read_file(lua_name))
+         local code = util.read_file(lua_name)
+         assert.matches(".bor(", code, 1, true)
+         assert.matches(".lshift(", code, 1, true)
+         assert.matches(".bnot(", code, 1, true)
+         assert.matches("math.floor(aa / bb)", code, 1, true)
+         assert(loadstring(code))
       end)
    end)
 

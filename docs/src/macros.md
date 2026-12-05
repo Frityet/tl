@@ -94,7 +94,7 @@ operator's fixity and precedence.
 
 ````lua
 local macro f! = require("auxlib.format").f!
-local macro (|>)! = require("auxlib.tables").(|>)!
+local macro (|>)! = require("auxlib.operators").(|>)!
 
 local root = 8 |> math.sqrt
 print(f!"Square root {root:.2f}")

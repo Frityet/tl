@@ -11,10 +11,10 @@ local macro f! = format.f!
 local argparse = require("auxlib.argparse")
 local macro parser! = argparse.parser!
 
-local tables = require("auxlib.tables")
-local macro (|>)! = tables.(|>)!
-local macro (||>)! = tables.(||>)!
-local macro (+=>)! = tables.(+=>)!
+local iterator = require("auxlib.iterator")
+local macro (|>)! = require("auxlib.operators").(|>)!
+local macro (||>)! = require("auxlib.iterator.operators").(||>)!
+local macro (+=>)! = require("auxlib.iterator.operators").(+=>)!
 
 const SECONDS_PER_MINUTE = 60
 const SECONDS_PER_HOUR = 60 * SECONDS_PER_MINUTE
@@ -275,9 +275,9 @@ local function print_report(jobs: {Job}, options: Options): integer
       return a.conclusion < b.conclusion
    end)
 
-   local rows = jobs ||> |job, _| -> assess(job, options.budget)
+   local rows = (iterator.array(jobs) ||> job -> assess(job, options.budget)):to_array()
    local initial: Totals = { seconds = 0, attention = 0, over_budget = 0 }
-   local totals = rows +=> { initial, add_totals }
+   local totals = iterator.array(rows) +=> { initial, add_totals }
    local shown = 0
    print("Conclusion          Time  Job")
    for i, row in ipairs(rows) do

@@ -43,6 +43,9 @@ local function write_out(tlconfig, module, output_file, gen_opts, tree)
       return
    end
 
+   local lua_code, gen_err = module:gen(gen_opts)
+   if not lua_code then common.die(gen_err) end
+
    local ofd, err
    if is_stdout then
       ofd = io.output()
@@ -55,8 +58,6 @@ local function write_out(tlconfig, module, output_file, gen_opts, tree)
          common.die("cannot write " .. prettyname .. ": " .. err)
       end
    end
-
-   local lua_code = module:gen(gen_opts)
 
    local _
    _, err = ofd:write(lua_code, "\n")

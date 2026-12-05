@@ -56,10 +56,11 @@
     - [auxlib.database.sqlite](./auxlib/database_sqlite.md)
   - [auxlib.ffi](./auxlib/ffi.md)
   - [auxlib.format](./auxlib/format.md)
+  - [auxlib.iterator](./auxlib/iterator.md)
   - [auxlib.math](./auxlib/math.md)
   - [auxlib.Object](./auxlib/object.md)
+  - [auxlib.operators](./auxlib/operators.md)
   - [auxlib.struct](./auxlib/struct.md)
-  - [auxlib.tables](./auxlib/tables.md)
   - [auxlib.testing](./auxlib/testing.md)
 
 ## The Teal project

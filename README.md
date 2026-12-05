@@ -66,7 +66,7 @@ Xmake-generated directory. It preserves paths relative to `tl.root`,
 which defaults to the directory that defines the target. Use
 `add_values("tl.includedirs", "types")` for additional Teal search directories.
 With `add_deps("tl.auxlib")`, Teal can resolve imports such as
-`require("auxlib.tables")` and macros from `auxlib.Object`. For `xmake run`,
+`require("auxlib.iterator")` and macros from `auxlib.Object`. For `xmake run`,
 the rule adds the compiled modules from the target and its dependencies to
 `LUA_PATH`. The optional `auxlib.async.luv` and `auxlib.database.sqlite`
 adapters require `luv` and `lsqlite3` respectively when loaded.

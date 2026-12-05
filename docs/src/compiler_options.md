@@ -105,8 +105,8 @@ choose what is the minimum Lua version you want to target. Valid options are
 `5.1` (for Lua 5.1 and above, including LuaJIT) and `5.3` for Lua 5.3 and above.
 
 Using `5.1`, Teal will generate compatibility code for the integer division operator,
-a compatibility forward declaration for `table.unpack` and will use the `bit32`
-library for bitwise operators.
+a compatibility forward declaration for `table.unpack` and 32-bit helpers
+for bitwise operators. These helpers can run on stock Lua 5.1.
 
 Using `5.3`, Teal will generate code using the native `//` and bitwise operators.
 

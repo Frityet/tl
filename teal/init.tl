@@ -113,7 +113,7 @@ local record teal
       filename: string
       parse_tree: ParseTree
 
-      gen: function(self, opts?: GenOptions): string
+      gen: function(self, opts?: GenOptions): string, string
 
       -- private:
       env: Env
@@ -361,7 +361,7 @@ end
 -- Module
 --------------------------------------------------------------------------------
 
-function Module:gen(opts?: GenOptions): string
+function Module:gen(opts?: GenOptions): string, string
    return lua_generator.generate(self.parse_tree.ast as parser.Node, self.env.opts.gen_target, opts)
 end
 

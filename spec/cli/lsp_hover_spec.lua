@@ -327,30 +327,31 @@ return 1 +=> 2
    end)
 
    for _, case in ipairs({
-      {'+=>', 'Sum projected entries', 'return values @H@+=> |value, _| -> value'},
-      {'?>', 'Filter a table', 'return values @H@?> |value, _| -> value > 1'},
-      {'||>', 'Map an array', 'return values @H@||> |value, idx| -> tostring(value + idx)'},
+      {'+=>', 'Sum projected yields', 'local total = values +=>', 'return values @H@+=> |n| -> n'},
+      {'?>', 'Filter yields', 'local large = values ?>', 'return values @H@?> |n| -> n > 1'},
+      {'||>', 'Map each yield', 'local labels = values ||>', 'return values @H@||> |n| -> tostring(n)'},
    }) do
       it('shows the bundled ' .. case[1] .. ' usage documentation at an operator use', function()
          local root = assert(util.tl_executable:match('^(.*)[/\\]tl$'))
-         local file = assert(io.open(root .. '/extras/auxlib/tables.tl', 'rb'))
-         local module = file:read('*a')
-         file:close()
-         local source = [[
-local tables = require('auxlib.tables')
-local macro (+=>)! = tables.(+=>)!
-local macro (?>)! = tables.(?>)!
-local macro (||>)! = tables.(||>)!
-local values: {integer} = {1, 2}
-]] .. case[3]
-         local value = text(hover(source, {['tlconfig.lua'] = 'return {include_dir = {"extras"}}', extras = {auxlib = {['tables.tl'] = module}}}))
-         assert.matches(case[2], value, 1, true)
-         if case[1] == '||>' then
-            assert.matches('local labels = values ||>', value, 1, true)
-         else
-            assert.matches('local scores: {string:integer} = { red = 4, blue = 6 }', value, 1, true)
+         local modules = {}
+         for _, name in ipairs({'init', 'core', 'sources', 'transforms', 'terminals', 'operators'}) do
+            local file = assert(io.open(root .. '/extras/auxlib/iterator/' .. name .. '.tl', 'rb'))
+            modules[name .. '.tl'] = file:read('*a')
+            file:close()
          end
-         assert.not_matches('local tables = require', value, 1, true)
+         local source = [[
+local ops = require('auxlib.iterator.operators')
+local macro (+=>)! = ops.(+=>)!
+local macro (?>)! = ops.(?>)!
+local macro (||>)! = ops.(||>)!
+local values = require('auxlib.iterator').array({1, 2})
+]] .. case[4]
+         local files = {['tlconfig.lua'] = 'return {include_dir = {"extras"}}',
+            extras = {auxlib = {iterator = modules}}}
+         local value = text(hover(source, files))
+         assert.matches(case[2], value, 1, true)
+         assert.matches(case[3], value, 1, true)
+         assert.not_matches('local ops = require', value, 1, true)
          assert.matches('**Parameter `source`:**', value, 1, true)
       end)
    end

@@ -46,16 +46,12 @@ end
 local function extension_type_after(fn: VisitorAfter<Context, Node, Type>): VisitorAfter<Context, Node, Type>
    return function(self: Context, node: Node, children: {Type}, t: Type): Type
       t = fn and fn(self, node, children, t) or t
-      if node.optional_chain then node.chain_value_type = t end
-      if node.optional_chain and not node.is_lvalue then
-         if t is types.TupleType then
-            local tuple: {Type} = {}
-            for i, member in ipairs(t.tuple) do
-               tuple[i] = types.unite(node, { member, a_type(node, "nil", {}) }, true, false)
-            end
-            return a_type(node, "tuple", { tuple = tuple, is_va = t.is_va } as types.TupleType)
+      if node.optional_chain then
+         t = types.untuple(t)
+         node.chain_value_type = t
+         if not node.is_lvalue then
+            return types.unite(node, { t, a_type(node, "nil", {}) }, true, false)
          end
-         return types.unite(node, { t, a_type(node, "nil", {}) }, true, false)
       end
       return t
    end

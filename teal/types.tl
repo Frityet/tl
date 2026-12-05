@@ -312,6 +312,8 @@ local record types
    end
 
    enum SpecialFunctionName
+      "coroutine.wrap"
+      "coroutine.yield"
       "assert"
       "ipairs"
       "pairs"
@@ -340,6 +342,7 @@ local record types
       opt_args: {integer: boolean}
       args: TupleType
       rets: TupleType
+      yields: TupleType
       macroexp: Node
       special_function_handler: SpecialFunctionName -- special handling for format strings etc
    end
@@ -406,6 +409,7 @@ local record types
    show_type_base: function(t: Type, short: boolean, seen: {Type:string}): string
    drop_constant_value: function(Type): Type
    drop_constant_values: function(Type, boolean): Type
+   merge_results: function(Where, TupleType, TupleType, boolean): TupleType
 
    type TypeFunction = function<S>(S, Type, function<T is Type>(t: T, all_same: boolean): T, boolean): Type, boolean
    type TypeFunctionMap<S> = {TypeName: TypeFunction<S>}
@@ -1085,6 +1089,7 @@ types.map = function<S>(self: S, ty: Type, fns: types.TypeFunctionMap<S>): Type,
          mapped.is_record_function = t.is_record_function
          mapped.args, same = resolve(t.args, same) as (TupleType, boolean)
          mapped.rets, same = resolve(t.rets, same) as (TupleType, boolean)
+         if t.yields then mapped.yields, same = resolve(t.yields, same) as (TupleType, boolean) end
          if t.args.has_pack then
             local fixed = fixed_arguments(mapped.args)
             if fixed > fixed_arguments(t.args) then
@@ -1357,6 +1362,19 @@ function types.drop_constant_value(t: Type): Type
    return t
 end
 
+-- Join alternative return or yield lists, padding missing positions with nil.
+function types.merge_results(w: Where, previous: TupleType, got: TupleType, implicit_nil: boolean): TupleType
+   if not previous then return types.drop_constant_values(got, false) as TupleType end
+   local result = a_type(w, "tuple", {tuple = {}, is_va = previous.is_va or got.is_va} as TupleType)
+   local na, nb = #previous.tuple, #got.tuple
+   for i = 1, math.max(na, nb) do
+      local a = previous.tuple[i] or (previous.is_va and previous.tuple[na]) or a_type(w, "nil", {})
+      local b = got.tuple[i] or (got.is_va and got.tuple[nb]) or a_type(w, "nil", {})
+      result.tuple[i] = types.unite(w, {a, b}, true, implicit_nil)
+   end
+   return result
+end
+
 function types.drop_constant_values(t: Type, keep_typedecls: boolean): Type
    if no_nested_types[t.typename] or (t is NominalType and not t.typevals) then
       return types.drop_constant_value(t)
@@ -1423,6 +1441,7 @@ function types.drop_constant_values(t: Type, keep_typedecls: boolean): Type
          return has_constant(typ.pattern, seen, in_typedecl)
       elseif typ is FunctionType then
          return has_constant(typ.args, seen, in_typedecl) or has_constant(typ.rets, seen, in_typedecl)
+            or (typ.yields and has_constant(typ.yields, seen, in_typedecl))
       elseif typ is RecordLikeType then
          local record_in_typedecl = in_typedecl or (keep_typedecls and typ.declname ~= nil)
          if typ.elements and has_constant(typ.elements, seen, record_in_typedecl) then
@@ -1590,6 +1609,7 @@ function types.drop_constant_values(t: Type, keep_typedecls: boolean): Type
          copy.is_record_function = typ.is_record_function
          copy.args = drop(typ.args, in_typedecl) as TupleType
          copy.rets = drop(typ.rets, in_typedecl) as TupleType
+         if typ.yields then copy.yields = drop(typ.yields, in_typedecl) as TupleType end
          copy.special_function_handler = typ.special_function_handler
       elseif typ is RecordLikeType then
          assert(copy is RecordType or copy is InterfaceType)

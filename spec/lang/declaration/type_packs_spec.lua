@@ -30,6 +30,33 @@ describe("variadic type parameters", function()
       print(#none, n, s, ok, w)
    ]]))
 
+   it("infers empty and heterogeneous tails from functions and nominal arguments", util.check([[
+      local record Row<Head, ...Tail>
+         visit: function(self: Row<Head, Tail...>, function(Head, Tail...))
+      end
+      local record API
+         row: function<H, ...Ts>(function(): (H, Ts...)): Row<H, Ts...>
+         copy: function<H, ...Ts>(Row<H, Ts...>): Row<H, Ts...>
+      end
+      local one = API.row(function(): integer return 1 end)
+      one:visit(function(a: integer) print(a) end)
+      local many = API.copy(API.row(function(): (boolean, string, integer) return false, "x", 1 end))
+      many:visit(function(a: boolean, b: string, c: integer) print(a, b, c) end)
+   ]]))
+
+   it("keeps the inferred number and types of pack entries", util.check_type_error([[
+      local type Row<...Ts> = record end
+      local record API
+         row: function<...Ts>(function(): (Ts...)): Row<Ts...>
+      end
+      local row = API.row(function(): (integer, string) return 1, "x" end)
+      local wrong: Row<integer> = row
+      local swapped: Row<string, integer> = row
+   ]], {
+      { y = 6, msg = "different numbers of type arguments" },
+      { y = 7, msg = "expected string" },
+   }))
+
    it("checks each function in a mapped tuple against the matching pack element", util.check([[
       local type FnTup<...Ts> = {function(): Ts, ...}
       local functions: FnTup<integer, string> = {

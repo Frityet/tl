@@ -126,6 +126,7 @@ local record Node
    has_return_annotation: boolean
    infer_returns: boolean
    inferred_rets: TupleType
+   inferred_yields: TupleType
    lj_const: boolean
    safe_navigation: boolean
    optional_chain: boolean
@@ -1159,6 +1160,9 @@ parse_fns.assignment = function(state: ParseState, block: Block): Node
    end
    if node.vars then
       for _, var_node in ipairs(node.vars) do
+         if var_node.optional_chain and #node.vars > 1 then
+            fail(state, block, "optional assignment requires a single target")
+         end
          if var_node.kind == "variable" then
             var_node.is_lvalue = true
          elseif var_node.kind == "op" and var_node.op and (var_node.op.op == "@index" or var_node.op.op == ".") then

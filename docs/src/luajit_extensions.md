@@ -1,7 +1,7 @@
 # LuaJIT syntax extensions
 
 Teal accepts the [LuaJIT 3.0 syntax extensions backported to LuaJIT 2.1](https://github.com/LuaJIT/LuaJIT/issues/1476).
-Select the runtime target explicitly:
+Use the `luajit` target to emit these extensions as native syntax. The standard targets lower them to Lua.
 
 ````sh
 tl gen --check --gen-target=luajit program.tl
@@ -41,11 +41,12 @@ In statement context, `a ~= b` means xor assignment. In an expression,
 `a ~= b` remains inequality. Compound assignments take one target and one
 expression.
 
-Native lowering preserves runtime details that a rewrite such as
-`a and b or c` or `t[key()] = t[key()] + rhs` would lose: false/nil results,
-short-circuit evaluation, FFI NULL comparisons, and evaluating receivers
-and keys exactly once. An optional chain also suppresses subsequent
-operations and assignment RHS evaluation when a safe check fails.
+A conditional evaluates only the selected branch and preserves false and nil.
+Nil coalescing evaluates its left operand once. Optional calls, conditional
+expressions, and nil coalescing each produce one value, including when the
+selected call returns several values. A failed safe check skips the remaining
+keys, method lookups, arguments, and assignment RHS. A guarded assignment
+takes one target.
 Parentheses end a chain: `(obj?.field).next` performs the final access
 unconditionally.
 
@@ -105,11 +106,28 @@ extends into the until condition.
 
 ## Other targets and exclusions
 
-Customary operators, short functions, numeric separators, and constant
-bindings can also be lowered to the existing standard Lua targets.
-Native-only syntax requires the explicit `luajit` target; other targets
-report an error. Existing bit-operator compatibility lowering for `5.1`
-remains unchanged.
+The `5.1`, `5.3`, `5.4`, and `5.5` targets accept the same expression and
+statement syntax. Lua 5.2 uses the `5.1` target. Extension syntax lowering
+also runs with `--gen-compat=off`.
+
+| Source | Standard Lua output |
+| --- | --- |
+| `condition ? yes : no`, `value ?? fallback` | A conditional function expression evaluates the chosen operand and returns its first value. |
+| Safe navigation and guarded assignments | Nil checks guard the rest of the chain. Computed receivers and keys are evaluated once. |
+| Compound assignments | An ordinary assignment applies the operator to the previous value. |
+| `continue` | A jump to the end of the current iteration on Lua 5.3+. Lua 5.1 uses a scoped `repeat` block. An original `break` exits the loop and a `repeat` condition can see the body's locals. |
+| `~>>`, `~>>=` | A signed 32-bit arithmetic right shift. The shift count is taken modulo 32 on every target. |
+| Other bit operators | Lua 5.3+ uses its native integer operators. Lua 5.1 uses 32-bit operations with a built-in arithmetic fallback. |
+| `const`, constant functions, arrows, `!`, `&&`, `\|\|`, `!=` | Lua declarations, functions and logical operators. Teal checks constant writes and shadowing. |
+| Binary numerals and digit separators | Ordinary Lua numerals. The compiler preserves significant integer digits and converts hex floats to decimal on Lua 5.1. |
+
+Integer literals with `LL` or `ULL` lower to ordinary Lua numbers. Lua 5.1
+requires a value exactly representable as a double. Lua 5.3+ requires a value
+in its signed 64-bit integer range. Signed literals retain their two's-complement
+value, so `0xffffffffffffffffLL` becomes `-1`. Subsequent arithmetic and
+`tostring` follow the target VM's numeric rules. Use the `luajit` target for
+FFI cdata arithmetic or imaginary literals such as `2i`. A standard target
+reports a compilation error for an imaginary or unrepresentable literal.
 
 Macro quotes and spliced syntax retain the extension metadata. Macro
 implementations can use native extensions when the compiler host itself
@@ -120,5 +138,4 @@ compound-assignment metamethods with a third `true` argument, or named
 vararg parameters. LuaJIT generation rejects bit-operator metamethod use.
 Teal's existing `//` and named-vararg features continue to use compatibility
 lowering when compatibility generation is enabled; they are not emitted
-as unsupported native syntax. LuaJIT integer and imaginary numeric suffixes
-are retained and require the `luajit` target.
+as unsupported native syntax.
