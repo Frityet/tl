@@ -6,15 +6,16 @@ local type Object = {any:any}
 local record Struct
    record Field
       name: string
+      computed: boolean
       required: boolean
       readonly: boolean
       --- Calculate a default value for each new instance when the input is nil.
       default: (function(): any) | nil
-      --- Read the stored value and return the public field value.
+      --- Read the instance and return the public field value.
       get: (function(any): any) | nil
-      --- Receive the current and new values. Return the value to store.
-      set: (function(any, any): any) | nil
-      --- Return true if the field value is valid.
+      --- Receive the instance and new value. Write to the backing field.
+      set: (function(any, any)) | nil
+      --- Return true if the proposed instance satisfies this field invariant.
       invariant: (function(any): boolean) | nil
       message: string | nil
    end
@@ -27,6 +28,7 @@ local record Struct
       --- Return true if the instance with the proposed values is valid.
       invariant: (function(any): boolean) | nil
       by_name: {string:Field | nil}
+      by_backing: {string:boolean}
       mt: {string:any}
    end
 end
@@ -38,56 +40,53 @@ local function fail(desc: Descriptor, field: Field, message: string)
    error(desc.name .. "." .. field.name .. ": " .. message, 0)
 end
 
-local function validate_field(desc: Descriptor, field: Field, value: any)
-   if field.required and value == nil then fail(desc, field, "a value is required") end
-   local invariant = field.invariant
-   if invariant and not invariant(value) then
-      fail(desc, field, field.message or "invariant failed")
-   end
-end
-
 local function backing(field: Field): string
    return "_" .. field.name
 end
 
-local function transformed(desc: Descriptor, field: Field, current: any, value: any): any
-   if field.required and value == nil then fail(desc, field, "a value is required") end
-   local setter = field.set
-   if setter then value = setter(current, value) end
-   validate_field(desc, field, value)
-   return value
-end
-
-local function validate_invariant(desc: Descriptor, instance: any)
+local function validate(desc: Descriptor, instance: any)
+   if getmetatable(instance) ~= desc.mt then error(desc.name .. ": expected a struct instance", 0) end
+   for _, field in ipairs(desc.fields) do
+      if field.required and rawget(instance as Object, backing(field)) == nil then
+         fail(desc, field, "a value is required")
+      end
+      local invariant = field.invariant
+      if invariant and not invariant(instance) then fail(desc, field, field.message or "invariant failed") end
+   end
    local invariant = desc.invariant
    if invariant and not invariant(instance) then error(desc.name .. ": struct invariant failed", 0) end
 end
 
-local function validate(desc: Descriptor, value: any)
-   local object = value as Object
-   if getmetatable(value) ~= desc.mt then error(desc.name .. ": expected a struct instance", 0) end
-   for _, field in ipairs(desc.fields) do validate_field(desc, field, rawget(object, backing(field))) end
-   validate_invariant(desc, value)
+local function assign(field: Field, instance: any, value: any)
+   local setter = field.set
+   if setter then setter(instance, value)
+   else rawset(instance as Object, backing(field), value) end
 end
 
 local function construct(desc: Descriptor, values: {string:any}): any
    for key in pairs(values) do
-      if not desc.by_name[key] then error(desc.name .. ": unknown constructor field '" .. key .. "'", 0) end
+      local field = desc.by_name[key]
+      if not field or field.computed then error(desc.name .. ": unknown constructor field '" .. key .. "'", 0) end
    end
    local out: {string:any} = {}
    for _, field in ipairs(desc.fields) do
-      local value = values[field.name]
-      if value == nil then
-         if field.required then fail(desc, field, "a value is required") end
-         local default = assert(field.default, "struct default callback is missing")
-         value = default()
+      if not field.computed then
+         local value = values[field.name]
+         if value == nil then
+            if field.required then fail(desc, field, "a value is required") end
+            local default = assert(field.default, "struct default callback is missing")
+            value = default()
+         end
+         out[backing(field)] = value
       end
-      -- A required field has no previous value. Its initial candidate is also
-      -- the initial `field` binding in a setter.
-      out[backing(field)] = transformed(desc, field, value, value)
    end
+   -- Seed every backing field before a setter or invariant reads a sibling.
    local instance = setmetatable(out, desc.mt as metatable<{string:any}>)
-   validate_invariant(desc, instance)
+   for _, field in ipairs(desc.fields) do
+      local setter = field.set
+      if setter then setter(instance, rawget(out, backing(field))) end
+   end
+   validate(desc, instance)
    return instance
 end
 
@@ -98,31 +97,40 @@ function Struct.define(class_value: any, description: any)
    local class = class_value as {string:any}
    local desc = description as Descriptor
    desc.by_name = {}
-   for _, field in ipairs(desc.fields) do desc.by_name[field.name] = field end
+   desc.by_backing = {}
+   for _, field in ipairs(desc.fields) do
+      desc.by_name[field.name] = field
+      if not field.computed then desc.by_backing[backing(field)] = true end
+   end
    desc.mt = {
       __index = function(self: Object, key: string): any
          local field = desc.by_name[key]
          if field then
-            local value = rawget(self, backing(field))
             local getter = field.get
-            if getter then return getter(value) end
-            return value
+            if getter then return getter(self) end
+            return rawget(self, backing(field))
          end
+         if desc.by_backing[key] then return nil end
          return class[key]
       end,
       __newindex = function(self: any, key: string, value: any)
+         -- A nil backing slot also needs raw write semantics.
+         if desc.by_backing[key] then rawset(self as Object, key, value); return end
          local field = desc.by_name[key]
          if not field then return error(desc.name .. ": unknown property '" .. tostring(key) .. "'", 0) end
          if field.readonly then fail(desc, field, "property is readonly") end
-         local candidate = transformed(desc, field, rawget(self as Object, backing(field)), value)
-         if desc.invariant then
-            local staged: {string:any} = {}
-            for _, member in ipairs(desc.fields) do staged[backing(member)] = rawget(self as Object, backing(member)) end
-            staged[backing(field)] = candidate
-            local view = setmetatable(staged, desc.mt as metatable<{string:any}>)
-            validate_invariant(desc, view)
+         if field.required and value == nil then fail(desc, field, "a value is required") end
+         -- Setters may change several raw fields. Restore all slots on failure.
+         local previous: {string:any} = {}
+         for name in pairs(desc.by_backing) do previous[name] = rawget(self as Object, name) end
+         local ok, err = pcall(function()
+            assign(field, self, value)
+            validate(desc, self)
+         end)
+         if not ok then
+            for name in pairs(desc.by_backing) do rawset(self as Object, name, previous[name]) end
+            error(err, 0)
          end
-         rawset(self, backing(field), candidate)
       end,
    }
    class.from = function(_class: any, values: {string:any}): any return construct(desc, values) end
@@ -138,17 +146,16 @@ function Struct.define(class_value: any, description: any)
 end
 
 --- Declare a typed struct. Give each field a type and a default, or mark it
---- `required`. Use `property { default = value, ... }` for a default with hooks.
---- Use `required { ... }` for a required field with hooks.
+--- `property { required }`. Add hooks in the same property table.
 ---
 --- ```teal
 --- struct Counter {
 ---    constructor(auto);
 ---    value: integer = property {
 ---       default = 1;
----       invariant = x -> x > 0;
----       get = x -> x * 10;
----       set = function(new: integer) field = new end;
+---       invariant = x -> x._value > 0;
+---       get = x -> x._value * 10;
+---       set = |self, new| -> do self._value = new end;
 ---    };
 --- }
 --- local counter = Counter:create()
@@ -163,12 +170,14 @@ end
 --- its own defaults. To write a custom constructor, omit `constructor(auto)`
 --- and call `self:from { ... }` in the constructor.
 ---
---- `get` reads the stored value. `set` receives the new value and can assign
---- to `field`, which starts with the stored value. During construction,
---- `field` starts with the supplied value or default. The field invariant
---- checks the value before storage and must return a boolean. Set `message`
---- to give a custom error. Set `readonly = true` to prevent writes after
---- construction.
+--- All hooks receive the instance first. Inside a getter, read `self._value`
+--- for the raw storage of `value`. A setter also receives the incoming value
+--- and assigns to the backing field. Raw access bypasses hooks and validation.
+--- Construction fills all raw slots before running setters in field order.
+--- After setters run, field and whole-record invariants see the proposed
+--- instance. Set `message` for a custom error or `readonly = true` to
+--- prevent public writes after construction. A getter alone declares a
+--- read-only computed property with no backing field or constructor input.
 ---
 --- Use `invariant (x -> x.minimum <= x.maximum)` to check the whole record.
 --- The check runs after construction and before a proposed field write.
@@ -245,8 +254,15 @@ macro Struct.(struct)!(definition: Expression): Operator<prefix, unary>
       local out = {}
       for _, item in ipairs(value) do
          local key = item[B.LITERAL_TABLE_ITEM.KEY]
-         assert(key.kind == "string", "struct: metadata entries must have names")
-         local name = name_value(key)
+         local option = item[B.LITERAL_TABLE_ITEM.VALUE]
+         local name
+         if key.kind == "integer" then
+            assert(option.kind == "identifier" and option.tk == "required", "struct: expected the required marker")
+            name = "required"
+         else
+            name = name_value(key)
+            assert(name ~= "required", "struct: use property { required }")
+         end
          assert(not out[name], "struct: duplicate metadata '" .. name .. "'")
          out[name] = item[B.LITERAL_TABLE_ITEM.VALUE]
       end
@@ -323,25 +339,31 @@ macro Struct.(struct)!(definition: Expression): Operator<prefix, unary>
       if default then
          local field_name = name_value(item[B.LITERAL_TABLE_ITEM.KEY])
          assert(not by_name[field_name], "struct: duplicate field '" .. field_name .. "'")
-         local options, required = {}, false
+         local options, required, computed = {}, false, false
          local target, args = call(default)
-         if default.kind == "identifier" and default.tk == "required" then required = true
-         elseif target and target.kind == "identifier" and target.tk == "required" then
-            assert(#args == 1, "struct: required expects one options table")
-            options = entries(args[1]); required = true
-         elseif target and target.kind == "identifier" and target.tk == "property" then
+         if target and target.kind == "identifier" and target.tk == "property" then
             assert(#args == 1, "struct: property expects one options table")
             options = entries(args[1])
-            assert(options.default, "struct: property needs a default (use required for required fields)")
+            required = options.required ~= nil
+            assert(not (required and options.default), "struct: required and default cannot be combined")
+            computed = not required and not options.default and options.get ~= nil
+            assert(required or options.default or computed, "struct: property needs a default, required, or a getter")
+            if computed then
+               assert(not options.set and (not options.readonly or options.readonly.tk == "true"),
+                  "struct: a computed property is read-only")
+            end
             default = options.default
+         elseif (default.kind == "identifier" and default.tk == "required") or
+               (target and target.kind == "identifier" and target.tk == "required") then
+            error("struct: use property { required }", 0)
          end
          for key in pairs(options) do
-            assert(key == "default" or key == "get" or key == "set" or key == "invariant" or key == "readonly" or key == "message",
+            assert(key == "required" or key == "default" or key == "get" or key == "set" or key == "invariant" or key == "message" or key == "readonly",
                "struct: unknown property option '" .. key .. "'")
          end
          if options.readonly then assert(options.readonly.kind == "boolean", "struct: readonly must be a boolean literal") end
          if options.message then assert(options.message.kind == "string", "struct: message must be a string literal") end
-         local field = {name = field_name, typ = typ, default = default, required = required, options = options}
+         local field = {name = field_name, typ = typ, default = default, required = required, computed = computed, options = options}
          table.insert(fields, field); by_name[field_name] = field
       else
          assert(item[B.LITERAL_TABLE_ITEM.KEY].kind == "integer", "struct: fields require a type annotation and default")
@@ -365,7 +387,7 @@ macro Struct.(struct)!(definition: Expression): Operator<prefix, unary>
 
    for _, field in ipairs(fields) do
       assert(not reserved[field.name], "struct: reserved/generated member '" .. field.name .. "'")
-      assert(not by_name["_" .. field.name], "struct: backing field collision for '" .. field.name .. "'")
+      assert(field.computed or not by_name["_" .. field.name], "struct: backing field collision for '" .. field.name .. "'")
    end
 
    local out = block("statements")
@@ -389,13 +411,16 @@ macro Struct.(struct)!(definition: Expression): Operator<prefix, unary>
    local input_members = input[B.LOCAL_TYPE.VALUE][B.NEWTYPE.TYPEDECL][B.TYPEDECL.TYPE][B.RECORD.FIELDS]
    for _, field in ipairs(fields) do
       add_member(members, field.name, field.typ)
-      local input_type = clone(field.typ)
-      if not field.required then
-         local union = node("union_type")
-         union[1] = input_type; union[2] = nominal(ident("nil")); input_type = union
+      if not field.computed then
+         add_member(members, "_" .. field.name, field.typ)
+         local input_type = clone(field.typ)
+         if not field.required then
+            local union = node("union_type")
+            union[1] = input_type; union[2] = nominal(ident("nil")); input_type = union
+         end
+         field.input_type = input_type
+         add_member(input_members, field.name, input_type)
       end
-      field.input_type = input_type
-      add_member(input_members, field.name, input_type)
    end
    table.insert(members, input)
    local input_type = nominal(`$name.Init`)
@@ -404,7 +429,7 @@ macro Struct.(struct)!(definition: Expression): Operator<prefix, unary>
    local positional, constructor_types, optional = {}, {self_type}, {}
    for _, required in ipairs({true, false}) do
       for _, field in ipairs(fields) do
-         if field.required == required then
+         if not field.computed and field.required == required then
             table.insert(positional, str(field.name)); table.insert(constructor_types, field.input_type)
             optional[#constructor_types] = not field.required
          end
@@ -420,8 +445,8 @@ macro Struct.(struct)!(definition: Expression): Operator<prefix, unary>
    local runtime_fields = {}
    for i, field in ipairs(fields) do
       local metadata = {{"name", str(field.name)}, {"required", boolean(field.required)},
-         {"readonly", field.options.readonly or boolean(false)}}
-      if not field.required then
+         {"computed", boolean(field.computed)}, {"readonly", field.options.readonly or boolean(field.computed)}}
+      if not field.required and not field.computed then
          local expression = field.default
          local callback = `|| -> $expression`
          local default_name = fresh("__struct_default_" .. i)
@@ -432,25 +457,15 @@ macro Struct.(struct)!(definition: Expression): Operator<prefix, unary>
          local callback = field.options[key]
          if callback then
             assert(callback.kind == "function", "struct: " .. key .. " needs a function literal")
-            assert(#callback[B.FUNCTION.ARGS] == 1, "struct: " .. key .. " needs exactly one value parameter")
-            callback = clone(callback)
-            local callback_name = fresh("__struct_" .. key .. "_" .. i)
-            local args, returns = {field.typ}, {field.typ}
+            local args, returns = {self_type}, {field.typ}
             if key == "invariant" then returns = {(nominal(ident("boolean")))} end
             if key == "set" then
-               assert(callback[B.FUNCTION.ARGS][1].tk ~= "field", "struct: setter parameter cannot shadow the implicit 'field' binding")
-               local current = fresh("__struct_current")
-               local argument = node("argument", current.tk)
-               table.insert(callback[B.FUNCTION.ARGS], 1, argument)
-               args = {field.typ, field.typ}
-               local body = block("statements")
-               table.insert(body, local_value(ident("field"), current, field.typ))
-               local scope = (```do end```)[1]
-               scope[B.DO.BODY] = callback[B.FUNCTION.BODY]
-               table.insert(body, scope)
-               table.insert(body, (```return field```)[1])
-               callback[B.FUNCTION.BODY] = body
+               assert(#callback[B.FUNCTION.ARGS] == 2, "struct: set expects self and the new value")
+               args, returns = {self_type, field.typ}, {}
+            else
+               assert(#callback[B.FUNCTION.ARGS] == 1, "struct: " .. key .. " expects self")
             end
+            local callback_name = fresh("__struct_" .. key .. "_" .. i)
             table.insert(statements, local_value(callback_name, callback, function_type(args, returns)))
             table.insert(metadata, {key, callback_name})
          end

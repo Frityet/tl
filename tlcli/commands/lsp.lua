@@ -16,6 +16,8 @@ local lexer = require("teal.lexer")
 local reader = require("teal.reader")
 local block = require("teal.block")
 
+local lua_generator = require("teal.gen.lua_generator")
+
 local B = reader.BLOCK_INDEXES
 local lfs = require("lfs")
 local ffi = require("ffi")
@@ -613,7 +615,6 @@ local COMPLETION_KEYWORDS = {
 
 
 
-
 local ensure_workspace_index
 local document_for
 
@@ -1086,7 +1087,7 @@ local function analyze_document(server, document)
    if document.analysis_version == document.version then
       return document
    end
-   document.generated = nil
+   document.macro_expansions = {}
    document.semantic_full = nil
    document.macro_hover_version = nil
 
@@ -1111,7 +1112,7 @@ local function analyze_document(server, document)
       local ok, checked_module, checked_errors = pcall(function()
          local token_list = input:lex()
          tokens = token_list.tokens
-         local parse_tree = token_list:parse()
+         local parse_tree = token_list:parse(document.macro_expansions)
          return parse_tree:check(module_name_from_path(document.path, server.root))
       end)
       if ok then
@@ -1141,7 +1142,6 @@ local function analyze_document(server, document)
    document.module = module
    document.type_report = compiler:get_type_report()
    document.symbols = document.type_report and document.type_report.symbols_by_file[document.path] or {}
-   document.macro_expansions = {}
    document.analysis_version = document.version
    return document
 end
@@ -1771,83 +1771,61 @@ local function completion_items(server, document, position)
 end
 
 local function prettify_macro_expansion(code)
+   local tokens, errs = lexer.lex(code, "macro expansion")
+   if #errs > 0 then return code end
    local out = {}
-   local quote
-   local escaped = false
-   local table_depth = 0
-   local function_parens = -1
-   local function newline()
-      if out[#out] ~= "\n" then table.insert(out, "\n") end
-   end
-   local index = 1
-   while index <= #code do
-      local char = code:sub(index, index)
-      if quote then
-         table.insert(out, char)
-         if escaped then
-            escaped = false
-         elseif char == "\\" then
-            escaped = true
-         elseif char == quote then
-            quote = nil
-         end
-      elseif char == '"' or char == "'" then
-         quote = char
-         table.insert(out, char)
-      elseif char:match("[%a_]") then
-         local word = code:sub(index):match("^[%a_][%w_]*")
-         if word == "else" or word == "elseif" or word == "end" or word == "until" then newline() end
-         table.insert(out, word)
-         index = index + #word - 1
-         if word == "function" then function_parens = 0 end
-         if word == "then" or word == "do" or word == "repeat" or word == "else" then newline() end
-      elseif char == ";" then
-         newline()
-         while code:sub(index + 1, index + 1):match("[ \t]") do index = index + 1 end
-      elseif char == "{" then
-         table.insert(out, char)
-         local rest = code:sub(index + 1)
-         if not rest:match("^%s*}") then table_depth = table_depth + 1; newline() end
-      elseif char == "}" then
-         if table_depth > 0 then newline(); table_depth = table_depth - 1 end
-         table.insert(out, char)
-      elseif char == "," and table_depth > 0 then
-         table.insert(out, char)
-         newline()
-         while code:sub(index + 1, index + 1):match("[ \t]") do index = index + 1 end
-      elseif char == "(" and function_parens >= 0 then
-         function_parens = function_parens + 1
-         table.insert(out, char)
-      elseif char == ")" and function_parens > 0 then
-         function_parens = function_parens - 1
-         table.insert(out, char)
-         if function_parens == 0 then function_parens = -1; newline() end
-      else
-         table.insert(out, char)
-      end
-      index = index + 1
-   end
+   local indent, parens = 0, 0
+   local table_parens = {}
+   local function_args
+   local after_function = false
+   local newline = false
+   local previous
+   for i, token in ipairs(tokens) do
+      if token.kind == "$EOF$" then break end
 
-   local formatted = {}
-   local indent = 0
-   for raw in (table.concat(out) .. "\n"):gmatch("(.-)\r?\n") do
-      local line = raw:match("^%s*(.-)%s*$")
-      if line ~= "" then
-         if line:match("^(end%f[%A])") or line:match("^until%f[%A]") or line:match("^else%f[%A]") or line:match("^elseif%f[%A]") or line:match("^}") then
-            indent = math.max(0, indent - 1)
-         end
-         table.insert(formatted, string.rep("   ", indent) .. line)
-         local opens = 0
-         for _ in line:gmatch("%f[%a]function%f[%A]") do opens = opens + 1 end
-         if line:match("then%s*$") then opens = opens + 1 end
-         if line:match("do%s*$") then opens = opens + 1 end
-         if line:match("repeat%s*$") then opens = opens + 1 end
-         if line:match("{%s*$") then opens = opens + 1 end
-         indent = indent + opens
-         if line:match("^else%f[%A]") or line:match("^elseif%f[%A]") then indent = indent + 1 end
+      if token.comments then return code end
+      local word = token.tk
+      local close_table = word == "}" and previous and previous.tk ~= "{"
+      if word == "end" or word == "until" or word == "else" or word == "elseif" or close_table then
+         indent = math.max(0, indent - 1)
+         newline = true
       end
+      if newline then
+         out[#out + 1] = "\n" .. string.rep("   ", indent)
+      elseif previous and (token.y ~= previous.y or token.x ~= previous.x + #previous.tk) then
+         out[#out + 1] = " "
+      end
+      out[#out + 1] = word
+      newline = false
+      if word == "function" then
+         after_function = true
+      elseif word == "(" then
+         parens = parens + 1
+         if after_function then function_args, after_function = parens, false end
+      elseif word == ")" then
+         if function_args == parens then
+            function_args = nil
+            newline = true
+            indent = indent + 1
+         end
+         parens = parens - 1
+      elseif word == "{" then
+         table.insert(table_parens, parens)
+         if tokens[i + 1] and tokens[i + 1].tk ~= "}" then
+            indent = indent + 1
+            newline = true
+         end
+      elseif word == "}" then
+         table.remove(table_parens)
+      elseif word == ";" or (word == "," and table_parens[#table_parens] == parens) then
+         newline = true
+      elseif word == "then" or word == "do" or word == "repeat" or word == "else" then
+         indent = indent + 1
+         newline = true
+      end
+      previous = token
    end
-   return table.concat(formatted, "\n")
+   return table.concat(out)
 end
 
 local function macro_path(node)
@@ -2014,26 +1992,6 @@ local function hover(server, document, position)
       local detail = syntax_field.detail:match("^function%f[%A]") and syntax_field.detail or (token.tk .. ": " .. syntax_field.detail)
       text = text .. "\n\n```teal\n" .. detail .. "\n```"
    end
-   if macro_detail and (not reference or reference.is_invocation) then
-      local expansion
-      local by_line = document.macro_expansions[token.y]
-      if by_line then
-         expansion = by_line[token.x]
-         if not expansion then
-            local closest = -1
-            for x, value in pairs(by_line) do
-               if x <= token.x and x > closest then closest, expansion = x, value end
-            end
-         end
-      end
-      if not expansion and document.module and #document.module.parse_tree.syntax_errors == 0 then
-         document.generated = document.generated or document.module:gen()
-         local generated_line = split_lines(document.generated)[token.y]
-         expansion = generated_line and generated_line:match("^%s*(.-)%s*$")
-      end
-      text = text .. "\n\n**Macro expansion**"
-      if expansion then text = text .. "\n\n```lua\n" .. prettify_macro_expansion(expansion) .. "\n```" end
-   end
    local documentation = macro_docs or documentation_in_tokens(document.tokens, token.y, token.x, token.tk)
    if not documentation and info and info.file and info.file ~= "" then
       local target_path = info.file
@@ -2119,6 +2077,18 @@ local function hover(server, document, position)
    if macro_detail then
       text = text .. "\n\n" .. macro_detail .. "."
       if not reference or reference.is_invocation then text = text .. " Expanded by the compiler before type checking." end
+   end
+   if macro_detail and (not reference or reference.is_invocation) and document.module and #document.module.parse_tree.syntax_errors == 0 then
+      local row = document.macro_expansions[token.y]
+      local expansion = row and row[token.x]
+      if expansion then
+         local code = prettify_macro_expansion(lua_generator.generate(expansion, document.module.env.opts.gen_target, {}))
+         local fence = "```"
+         for run in code:gmatch("`+") do
+            if #run >= #fence then fence = run .. "`" end
+         end
+         text = text .. "\n\n**Macro expansion**\n\n" .. fence .. "lua\n" .. code .. "\n" .. fence
+      end
    end
    return {
       contents = { kind = "markdown", value = text },

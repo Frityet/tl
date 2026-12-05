@@ -1247,6 +1247,14 @@ function Context:report_table_context(node: Node, expected: Type): boolean
    return true
 end
 
+local function bind_receiver(t: Type, receiver: Type): Type
+   return (types.map(receiver, t, {
+      ["self"] = function(bound: Type, _typ: SelfType): Type, boolean
+         return bound, true
+      end,
+   }))
+end
+
 function Context:resolve_for_call(func: Type, args: TupleType, is_method: boolean): Type, boolean
    -- resolve unknown in lax mode, produce a general unknown function
    if self.feat_lax and is_unknown(func) then
@@ -1285,11 +1293,7 @@ function Context:resolve_for_call(func: Type, args: TupleType, is_method: boolea
       func = func.meta_fields["__call"]
       func = self:to_structural(func)
       -- resolve 'self' in return type to the interface type, not the caller
-      func = types.map(interface_type, func, {
-         ["self"] = function(iface: RecordLikeType, _typ: SelfType): Type, boolean
-            return iface, true
-         end,
-      })
+      func = bind_receiver(func, interface_type)
       is_method = true
    end
 
@@ -1336,6 +1340,7 @@ do
 
    local enum CallMode
       "method"   -- a method colon-call, e.g. `my_object:my_method()`
+      "metamethod" -- an operator supplies operands without using call syntax
       "plain"    -- a plain call or a dot-call, e.g `my_func()` or `my_object.my_func()`
       "type_dot" -- a dot-call where the receiver is a type, e.g. `MyRecord.my_func()`
    end
@@ -1402,7 +1407,7 @@ do
       end
 
       local function is_method_mismatch(self: Context, w: Where, arg1: Type, farg1: Type, cm: CallMode): boolean
-         if cm == "method" or not farg1 then
+         if cm == "method" or cm == "metamethod" or not farg1 then
             return false
          end
          if not (arg1 and self:is_a(arg1, farg1)) then
@@ -1521,9 +1526,12 @@ do
       end
    end
 
-   local function should_warn_dot(node: Node, e1: Node, is_method: boolean): CallMode
+   local function call_mode(node: Node, e1: Node, is_method: boolean, is_metamethod: boolean): CallMode
       if is_method then
          return "method"
+      end
+      if is_metamethod then
+         return "metamethod"
       end
       if node_is_funcall(node) and e1 and e1.receiver then
          local receiver = e1.receiver
@@ -1537,7 +1545,7 @@ do
       return "plain"
    end
 
-   function Context:type_check_function_call(node: Node, func: Type, args: TupleType, argdelta: integer, or_args ?: TupleType, or_rets ?: TupleType, e1?: Node, e2?: {Node}): InvalidOrTupleType, FunctionType
+   function Context:type_check_function_call(node: Node, func: Type, args: TupleType, argdelta: integer, or_args ?: TupleType, or_rets ?: TupleType, e1?: Node, e2?: {Node}, is_metamethod?: boolean): InvalidOrTupleType, FunctionType
       e1 = e1 or node.e1
       e2 = e2 or node.e2
 
@@ -1567,7 +1575,7 @@ do
          end
       end
 
-      local cm = should_warn_dot(node, e1, is_method)
+      local cm = call_mode(node, e1, is_method, is_metamethod)
 
       local errs: {Error}
       local f, ret: FunctionType, InvalidOrTupleType
@@ -1865,11 +1873,18 @@ function Context:check_metamethod(node: Node, method_name: string, a: Type, b: T
          e2[2], e2[1] = e2[1], e2[2]
       end
 
+      -- The type that supplied the metamethod supplies its self type too,
+      -- even when the function receives that operand as its second argument.
+      -- An is predicate instead checks the original subject.
+      if method_name ~= "__is" then
+         local receiver = meta_on_operator == 1 and orig_a or orig_b
+         if receiver is SelfType then receiver = self:type_of_self(receiver) end
+         metamethod = bind_receiver(self:to_structural(metamethod), receiver)
+      end
+
       local mtdelta = metamethod is FunctionType and metamethod.is_method and -1 or 0
-      local ret_call <const> = self:type_check_function_call(node, metamethod, args, mtdelta, nil, nil, node, e2)
-      local ret_unary <const> = untuple(ret_call)
-      local ret <const> = self:to_structural(ret_unary)
-      return ret, meta_on_operator
+      local ret_call <const> = self:type_check_function_call(node, metamethod, args, mtdelta, nil, nil, node, e2, true)
+      return untuple(ret_call), meta_on_operator
    else
       return nil, nil
    end

@@ -122,6 +122,67 @@ return @H@identity!(1)
       assert.matches('**Parameter `value`:** Expression to keep.', result, 1, true)
    end)
 
+   it('shows the complete runnable struct expansion after its documentation', function()
+      local value = text(hover([[
+local macro (struct)! = require("auxlib.struct").(struct)!
+@H@struct Counter {
+   value: integer = property {required, invariant = self -> self._value > 0};
+   doubled: integer = property {get = self -> self.value * 2};
+}
+return "unrelated"
+]]))
+      local doc = assert(value:find('Declare a typed struct.', 1, true))
+      local heading = assert(value:find('**Macro expansion**', 1, true))
+      assert.is_true(doc < heading)
+      local code = assert(value:match('%*%*Macro expansion%*%*\n\n```lua\n(.-)\n```$'), value)
+      assert.not_matches('unrelated', code, 1, true)
+      local Counter = assert(loadstring(code .. '\nreturn Counter'))()
+      assert.equals(6, Counter:from {value = 3}.doubled)
+   end)
+
+   it('isolates nested and adjacent macro calls on the same line', function()
+      local macros = [[
+local macro wrap!(value: Expression): Expression return `tostring($value)` end
+local macro plus!(value: Expression): Expression return `$value + 2` end
+]]
+      for _, case in ipairs({
+         {'return @H@wrap!(plus!(3)), plus!(99)', '5'},
+         {'return wrap!(@H@plus!(3)), plus!(99)', 5},
+         {'return wrap!(plus!(3)), @H@plus!(99)', 101},
+      }) do
+         local value = text(hover(macros .. case[1]))
+         local code = assert(value:match('```lua\n(.-)\n```$'), value)
+         local results = {assert(loadstring('return ' .. code))()}
+         assert.same({case[2]}, results)
+      end
+   end)
+
+   it('uses the checked expansion for type-dependent operations', function()
+      local value = text(hover([[
+local type Label = string
+local macro keep!(value: Expression): Expression return value end
+local function matches(item: string | number): boolean
+   return @H@keep!(item is Label)
+end
+return matches
+]]))
+      local code = assert(value:match('```lua\n(.-)\n```$'), value)
+      local matches = assert(loadstring('return function(item) return ' .. code .. ' end'))()
+      assert.is_true(matches('label'))
+      assert.is_false(matches(1))
+   end)
+
+   it('preserves multiline literal contents and Markdown fences', function()
+      local value = text(hover([==[
+local macro keep!(value: Expression): Expression return value end
+return @H@keep!([=[begin
+   ```
+end; {tail}]=])
+]==]))
+      local code = assert(value:match('````lua\n(.-)\n````$'), value)
+      assert.equals('begin\n   ```\nend; {tail}', assert(loadstring('return ' .. code))())
+   end)
+
    it('documents fields using their declaration comments', function()
       local value = text(hover([[
 local record Item

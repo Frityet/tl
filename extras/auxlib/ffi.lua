@@ -7,6 +7,14 @@ local ffi = require("ffi")
 
 local Bindings = {}
 
+
+
+
+
+
+
+
+
 local registered = {}
 local next_namespace = 0
 
@@ -122,6 +130,215 @@ end
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Bindings.new = ffi.new
+Bindings.typeof = ffi.typeof
+Bindings.sizeof = ffi.sizeof
+Bindings.istype = ffi.istype
+
+local next_struct = 0
+
+function Bindings.bind_struct(class, fields, hooks)
+
+
+   local declaration
+   repeat
+      next_struct = next_struct + 1
+      declaration = "struct tl_auxlib_cstruct_" .. tostring(next_struct)
+   until not pcall(ffi.typeof, declaration)
+   ffi.cdef(declaration .. " {\n" .. fields .. "\n};")
+
+   local methods = class
+
+
+   local native_meta = {
+      __index = function(value, key)
+         local member = methods[key]
+         if member ~= nil then return member end
+         local index = methods.__index
+         if index then return (index)(value, key) end
+         error("unknown cstruct member " .. tostring(key), 2)
+      end,
+   }
+   for _, name in ipairs(hooks) do
+      if name == "__new" then
+         native_meta.__new = function(ctype, ...)
+            return (methods.__new)(class, ctype, ...)
+         end
+      elseif name ~= "__index" then
+         local hook = name
+         native_meta[hook] = function(...)
+            return (methods[hook])(...)
+         end
+      end
+   end
+   local ctype = ffi.metatype(declaration, native_meta)
+   methods.ctype = ctype
+   setmetatable(methods, {
+      __call = function(_, ...)
+         return ctype(...)
+      end,
+   })
+end
 
 
 

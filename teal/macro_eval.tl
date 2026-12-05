@@ -20,7 +20,7 @@ local macro_gen_target: GenTarget = ((_G as {string:any}).jit and load("return t
 
 local record macro_eval
    new_env: function(errs: {Error}): MacroEnv
-   compile_all_and_expand: function(node: Block, filename: string, read_lang: BlockLang, errs: {Error}): Block, {Error}
+   compile_all_and_expand: function(node: Block, filename: string, read_lang: BlockLang, errs: {Error}, expansions?: block.MacroExpansions): Block, {Error}
 end
 
 local record MacroSig
@@ -40,6 +40,7 @@ local record MacroEnv
    signatures: {string: MacroSig}
    imported_aliases: {string: boolean}
    visited: {Block: boolean}
+   expansions: block.MacroExpansions
    keep_positions: {Block: boolean} | nil
    where: Where
    warnings: {Error}
@@ -807,11 +808,18 @@ eval_macro_invocation = function(b: Block, filename: string, env: MacroEnv, errs
       return b
    end
    if operator_use and context == "expr" then
-      return {
+      checked = {
          kind = "paren", tk = "(", f = filename, y = b.y, x = b.x,
          [BLOCK_INDEXES.PAREN.EXP] = checked,
          [BLOCK_INDEXES.PAREN.OPERATOR_GROUPING] = { kind = "operator_grouping", tk = "", f = filename, y = b.y, x = b.x },
       }
+   end
+   if env.expansions then
+      local site = mname_block
+      while site.kind == "op_dot" do site = site[BLOCK_INDEXES.OP.E2] end
+      local line = env.expansions[site.y] or {}
+      line[site.x] = checked
+      env.expansions[site.y] = line
    end
    return checked
 end
@@ -977,8 +985,9 @@ local function remove_macro_only_requires(node: Block, imported_aliases: {string
    for i = at + 1, count do node[i] = nil end
 end
 
-function macro_eval.compile_all_and_expand(node: Block, filename: string, read_lang: BlockLang, errs: {Error}): Block, {Error}
+function macro_eval.compile_all_and_expand(node: Block, filename: string, read_lang: BlockLang, errs: {Error}, expansions?: block.MacroExpansions): Block, {Error}
    local env = macro_eval.new_env(errs)
+   env.expansions = expansions
    local aliases: {Block} = {}
 
    local collected_operators: {Block: boolean} = {}

@@ -202,6 +202,28 @@ local relational_binop = {
    },
 }
 
+local function check_union_order(self, node, a, b)
+   local reverse = flip_binop_to_metamethod[node.op.op]
+   if reverse then a, b = b, a end
+   local method = reverse or binop_to_metamethod[node.op.op]
+   local left = a.typename == "union" and a.types or { a }
+   local right = b.typename == "union" and b.types or { b }
+   for _, lhs in ipairs(left) do
+      for _, rhs in ipairs(right) do
+         local lhs_type, rhs_type = self:to_structural(lhs), self:to_structural(rhs)
+         local builtin = relational_binop[lhs_type.typename]
+         if not (builtin and builtin[rhs_type.typename]) then
+
+
+            local probe = node_at(node, { kind = "op", op = node.op, e1 = node.e1, e2 = node.e2 })
+            local result = self:check_metamethod(probe, method, lhs_type, rhs_type, lhs, rhs, reverse ~= nil)
+            if not result or probe.expanded then return false end
+         end
+      end
+   end
+   return true
+end
+
 local equality_binop = {
    ["number"] = {
       ["number"] = "boolean",
@@ -2707,6 +2729,13 @@ visit_node.cbs = {
             end
 
             local types_op = binop_types[node.op.op]
+            if types_op == relational_binop and (ra.typename == "union" or rb.typename == "union") then
+               if not check_union_order(self, node, ra.typename == "union" and ra or ua, rb.typename == "union" and rb or ub) then
+                  return self.errs:invalid_at(node, "cannot use operator '" .. node.op.op .. "' for types %s and %s", ua, ub)
+               end
+               return a_type(node, "boolean", {})
+            end
+
             if self.env.opts.gen_target == "luajit" and types_op == integer_binop and
                (ra.fields or rb.fields) then
                return self.errs:invalid_at(node, "bit operator metamethods are not available in the LuaJIT 2.1 backport")

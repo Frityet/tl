@@ -11,8 +11,8 @@ struct Counter {
    constructor(auto);
    value: integer = property {
       default = 1;
-      invariant = x -> x > 0;
-      get = x -> x * 10;
+      invariant = self -> self._value > 0;
+      get = self -> self._value * 10;
    };
 }
 
@@ -23,7 +23,7 @@ print(counter.value) -- 30
 
 ## Construction
 
-Give each field a type and a default, or mark it `required`. Use
+Give each field a type and a default, or declare it with `property { required }`. Use
 `Name:from { ... }` to construct from named values. The generated `Name.Init`
 record types those values. Defaults are evaluated for each new instance.
 
@@ -35,15 +35,22 @@ call `self:from { ... }` from a method you define on the record.
 ## Properties and checks
 
 Use `property { default = value, ... }` for a default with hooks. Use
-`required { ... }` for a required field with hooks.
+`property { required, ... }` for a required constructor input. A property
+with only a getter, such as `remaining: integer = property { get = self -> self.finish - self.offset }`,
+is read-only and takes no constructor input.
 
 | Option | Behavior |
 | --- | --- |
-| `get` | Read the stored value and return the public value. |
-| `set` | Receive the new value and assign to `field` to choose what to store. `field` starts with the current stored value, or the initial candidate during construction. |
-| `invariant` | Accept the candidate field value when the callback returns `true`. |
+| `get` | Receive the instance and return the public value. |
+| `set` | Receive the instance and new value. For example, `set = \|self, n\| -> do self._value = math.abs(n) end`. |
+| `invariant` | Receive the instance after setter normalization. Return `true` to accept the values. |
 | `message` | Supply the error text for a failed field invariant. |
 | `readonly` | Prevent writes to the field after construction when set to `true`. |
+
+For a stored property named `value`, `self._value` reads and writes its raw
+backing slot directly. Computed properties have no backing slot. Construction
+initializes all slots, runs setters in declaration order, then checks the
+invariants. A failed public assignment restores the previous backing values.
 
 Use `invariant (x -> x.minimum <= x.maximum)` in the struct body to check
 the entire instance after construction and before a field write commits.

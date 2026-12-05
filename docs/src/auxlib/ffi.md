@@ -39,3 +39,53 @@ copies readable bytes from a character buffer into a Lua string. Omit the
 length to read through the first NUL byte.
 
 The library must export the names declared by the record.
+
+## Native records
+
+Use `<ffi.cstruct!>` on a non-generic local record. Field order and C
+scalar spellings determine the native layout. `integer` maps to
+`int32_t`, `number` to `double`, and `boolean` to `bool`. Wide integer
+fields such as `size_t` accept Lua integers and may read back as cdata.
+Pointer and array indices start at zero.
+
+````teal
+local ffi = require("auxlib.ffi")
+
+local record Slice<ffi.cstruct!>
+   length: size_t
+   buffer: ptr<const<uint8_t>>
+end
+
+local bytes = ffi.new("uint8_t[?]", 4)
+local slice = Slice(4, bytes)
+local named = Slice { length = 4, buffer = bytes }
+````
+
+When there is no `__new` declaration, constructor arguments are forwarded
+directly to LuaJIT. Use `Slice.ctype` to work with the native type directly.
+Each execution of the declaration registers a private C struct tag.
+Declare reusable types at module scope.
+
+Pointer fields follow LuaJIT lifetime rules. Keep the owner alive while
+using any pointer into it. LuaJIT enforces pointer constness when writing
+through a pointer to const data.
+
+A flexible array must be the last field. Its layout uses LuaJIT's `[?]`
+syntax. Declare `metamethod __new` if the record should decide the
+allocation size from its public arguments. LuaJIT passes the native ctype
+as the first explicit argument to the colon method. Use `ffi.new` inside
+the method to allocate storage and bypass `__new`.
+
+````teal
+local record Buffer<ffi.cstruct!>
+   length: size_t
+   data: ffi.FlexibleArrayMember<uint8_t>
+   metamethod __new: function(ffi.CType, {integer}): self
+end
+
+function Buffer:__new(ty: ffi.CType, bytes: {integer}): self
+   return ffi.new(ty, #bytes, { length = #bytes, data = bytes })
+end
+
+local buffer = Buffer { 10, 20, 30 }
+````

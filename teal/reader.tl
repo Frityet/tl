@@ -51,7 +51,7 @@ local record reader
 
    BLOCK_INDEXES: {string : {string : integer}}
    read: function(input: string, filename: string, read_lang?: BlockLang, allow_macro_vars?: boolean, allow_macro_expand?: boolean, operator_context?: {string: {string: OperatorSpec}}, in_macro_quote?: boolean, for_ast?: boolean): Block, {Error}, {Error}
-   read_program: function(tokens: {Token}, errs: {Error}, filename?: string, read_lang?: BlockLang, allow_macro_vars?: boolean, allow_macro_expand?: boolean, operator_context?: {string: {string: OperatorSpec}}, in_macro_quote?: boolean, source?: Source, for_ast?: boolean): Block, {Error}
+   read_program: function(tokens: {Token}, errs: {Error}, filename?: string, read_lang?: BlockLang, allow_macro_vars?: boolean, allow_macro_expand?: boolean, operator_context?: {string: {string: OperatorSpec}}, in_macro_quote?: boolean, source?: Source, for_ast?: boolean, expansions?: block.MacroExpansions): Block, {Error}
 end
 
 local BLOCK_INDEXES <const> = block.BLOCK_INDEXES
@@ -3351,36 +3351,6 @@ read_enum_body = function(ps: ReadState, i: integer, def: Block): integer, boole
    return i, true
 end
 
-local metamethod_names: {string:boolean} = {
-   ["__add"] = true,
-   ["__sub"] = true,
-   ["__mul"] = true,
-   ["__div"] = true,
-   ["__mod"] = true,
-   ["__pow"] = true,
-   ["__unm"] = true,
-   ["__idiv"] = true,
-   ["__band"] = true,
-   ["__bor"] = true,
-   ["__bxor"] = true,
-   ["__bnot"] = true,
-   ["__shl"] = true,
-   ["__shr"] = true,
-   ["__concat"] = true,
-   ["__len"] = true,
-   ["__eq"] = true,
-   ["__lt"] = true,
-   ["__le"] = true,
-   ["__index"] = true,
-   ["__newindex"] = true,
-   ["__call"] = true,
-   ["__tostring"] = true,
-   ["__pairs"] = true,
-   ["__gc"] = true,
-   ["__close"] = true,
-   ["__is"] = true,
-}
-
 local function read_macroexp(ps: ReadState, istart: integer, iargs: integer): integer, Block
    local node = new_block(ps, istart, "macroexp")
 
@@ -3576,12 +3546,6 @@ read_record_body = function(ps: ReadState, i: integer, def: Block): integer, boo
                return fail(ps, i, "expected a type")
             end
 
-            local field_name: string
-            if v.kind == "string" then
-               field_name = lexer.string_contents(v.tk)
-            else
-               field_name = v.tk
-            end
             local current_fields = fields
             if is_metamethod then
                if not meta_fields then
@@ -3589,9 +3553,6 @@ read_record_body = function(ps: ReadState, i: integer, def: Block): integer, boo
                   def[BLOCK_INDEXES.RECORD.META_FIELDS] = meta_fields
                end
                current_fields = meta_fields
-               if not metamethod_names[field_name] then
-                  fail(ps, i - 1, "not a valid metamethod: " .. field_name)
-               end
             end
 
             append_comment_blocks(ps, comment_i, current_fields)
@@ -4401,7 +4362,7 @@ local function has_macro_tokens(text: string, tokens: {Token}): boolean
    return false
 end
 
-function reader.read_program(tokens: {Token}, errs: {Error}, filename?: string, read_lang?: BlockLang, allow_macro_vars?: boolean, skip_macro_expand?: boolean, operator_context?: {string: {string: OperatorSpec}}, in_macro_quote?: boolean, source?: Source, for_ast?: boolean): Block, {Error}
+function reader.read_program(tokens: {Token}, errs: {Error}, filename?: string, read_lang?: BlockLang, allow_macro_vars?: boolean, skip_macro_expand?: boolean, operator_context?: {string: {string: OperatorSpec}}, in_macro_quote?: boolean, source?: Source, for_ast?: boolean, expansions?: block.MacroExpansions): Block, {Error}
    if read_program_depth == 0 then
       module_macro_cache = {}
       module_macro_missing = {}
@@ -4531,7 +4492,7 @@ function reader.read_program(tokens: {Token}, errs: {Error}, filename?: string, 
    -- Recovery blocks may have missing children. Do not compile or execute
    -- macros until the complete input has parsed successfully.
    if ps.features.needs_macro_pass and not skip_macro_expand and #errs == 0 then
-      node, warnings = macro_eval.compile_all_and_expand(node, filename, lang, errs)
+      node, warnings = macro_eval.compile_all_and_expand(node, filename, lang, errs, expansions)
    elseif ps.features.needs_macro_pass and not skip_macro_expand then
       -- These declarations belong to the compiler host, not the runtime file.
       -- Expansion normally removes them. When syntax errors prevent expansion,

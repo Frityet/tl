@@ -1,4 +1,5 @@
 local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 then local p, m = pcall(require, 'compat53.module'); if p then _tl_compat = m end end; local io = _tl_compat and _tl_compat.io or io; local pairs = _tl_compat and _tl_compat.pairs or pairs; local string = _tl_compat and _tl_compat.string or string
+
 local check = require("teal.check.check")
 
 local environment = require("teal.environment")
@@ -313,9 +314,9 @@ function TokenList:get_token_at(line, column)
    return lexer.get_token_at(self.tokens, line, column)
 end
 
-function TokenList:parse()
+function TokenList:parse(expansions)
    local errs = self.lexical_errors or {}
-   local ast, required_modules = parser.parse_program(self.tokens, errs, self.filename)
+   local ast, required_modules = parser.parse_program(self.tokens, errs, self.filename, nil, expansions)
 
    if #errs > 0 and not self.env.keep_going then
       environment.register_failed(self.env, self.filename, errs, (ast).macro_warnings)

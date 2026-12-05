@@ -30,13 +30,13 @@ local macro (struct)! = structs.(struct)!
       error('missing type error: ' .. message)
    end
 
-   it('uses explicit value parameters and an implicit setter field binding', function()
+   it('uses instance-first hooks and a raw setter write', function()
       assert.same({1, 'bob', 30}, {run([[
          struct Sample {
             constructor(auto);
-            id: integer = required {invariant = x -> x > 0};
-            name: string = required {set = new -> do field = new:lower() end};
-            score: number = property {default = 2, get = x -> x * 10};
+            id: integer = property {required, invariant = x -> x._id > 0};
+            name: string = property {required, set = |self, new| -> do self._name = new:lower() end};
+            score: number = property {default = 2, get = x -> x._score * 10};
          }
          local value = Sample:create(1, "ADA")
          value.name = "BOB"
@@ -49,7 +49,7 @@ local macro (struct)! = structs.(struct)!
       local value = run([[
          struct Sample {
             constructor(auto);
-            value: integer = property {default = 0, set = new -> do field = field + new end};
+            value: integer = property {default = 0, set = |self, new| -> do self._value = self._value + new end};
          }
          return Sample:create()
       ]])
@@ -64,7 +64,7 @@ local macro (struct)! = structs.(struct)!
       assert.same({false, nil}, {run([[
          struct Sample {
             constructor(auto);
-            enabled: boolean = property {default = true, get = x -> not x};
+            enabled: boolean = property {default = true, get = x -> not x._enabled};
             optional: string | nil = property {default = "stored", get = x -> nil};
          }
          local value = Sample:create()
@@ -75,7 +75,7 @@ local macro (struct)! = structs.(struct)!
    it('supports nullable properties with strict nil enabled', function()
       assert.equals(0, run([[
          struct Sample {
-            value: string | nil = property {default = "hello", get = x -> x};
+            value: string | nil = property {default = "hello", get = x -> x._value};
             tags: {string} = {};
          }
          local value = Sample:from {}
@@ -93,7 +93,7 @@ local macro (struct)! = structs.(struct)!
             constructor(auto);
             value: integer = property {
                default = __struct_module;
-               set = new -> do field = new + __struct_current end;
+               set = |self, new| -> do self._value = new + __struct_current end;
             };
          }
          return Sample:create().value
@@ -104,7 +104,7 @@ local macro (struct)! = structs.(struct)!
       local value = run([[
          struct Sample {
             constructor(auto);
-            value: integer = required {invariant = x -> x > 0, message = "must be positive"};
+            value: integer = property {required, invariant = x -> x._value > 0, message = "must be positive"};
          }
          return Sample:create(3)
       ]])
@@ -116,9 +116,9 @@ local macro (struct)! = structs.(struct)!
       assert.equals(4, run([[
          struct Sample {
             constructor(auto);
-            value: integer = required {
-               set = new -> do field = math.abs(new) end;
-               invariant = x -> x > 0;
+            value: integer = property {required,
+               set = |self, new| -> do self._value = math.abs(new) end;
+               invariant = x -> x._value > 0;
             };
          }
          return Sample:create(-4).value
@@ -130,8 +130,8 @@ local macro (struct)! = structs.(struct)!
          local checks = 0
          struct Sample {
             constructor(auto);
-            value: integer = required {
-               invariant = x -> do checks = checks + 1; return x > 0 end;
+            value: integer = property {required,
+               invariant = x -> do checks = checks + 1; return x._value > 0 end;
             };
          }
          local value = Sample:create(1)
@@ -157,7 +157,7 @@ local macro (struct)! = structs.(struct)!
 
    it('supports named construction and ordinary record methods', function()
       assert.equals(5, run([[
-         struct Sample { id: integer = required; extra: integer = 2; }
+         struct Sample { id: integer = property {required}; extra: integer = 2; }
          function Sample:sum(): integer return self.id + self.extra end
          local value = Sample:from {id = 3}
          return value:sum()
@@ -166,14 +166,14 @@ local macro (struct)! = structs.(struct)!
 
    it('allows a handwritten create without a constructor mode', function()
       assert.equals(42, run([[
-         struct Sample { id: integer = required; }
+         struct Sample { id: integer = property {required}; }
          function Sample:create(id: integer): Sample return self:from {id = id} end
          return Sample:create(42).id
       ]]))
    end)
 
    it('rejects missing required and unknown constructor fields at runtime', function()
-      local Sample = run('struct Sample {constructor(auto); id: integer = required;}\nreturn Sample')
+      local Sample = run('struct Sample {constructor(auto); id: integer = property {required};}\nreturn Sample')
       assert.has_error(function() Sample:create() end, 'Sample.id: a value is required')
       assert.has_error(function() Sample:from {id = 1, missing = 2} end, "Sample: unknown constructor field 'missing'")
       assert.has_error(function() Sample:create(1, 2) end, 'Sample: too many constructor arguments')
@@ -198,7 +198,7 @@ local macro (struct)! = structs.(struct)!
       local value = run([[
          struct Sample {
             constructor(auto);
-            id: integer = required {readonly = true};
+            id: integer = property {required, readonly = true};
          }
          return Sample:create(7)
       ]])
@@ -220,7 +220,7 @@ local macro (struct)! = structs.(struct)!
          end
          struct Sample {
             implements(Labelled), constructor(auto);
-            id: integer = required;
+            id: integer = property {required};
          }
          function Sample:label(): string return "item:" .. tostring(self.id) end
          local value: Labelled = Sample:create(7)
@@ -231,24 +231,77 @@ local macro (struct)! = structs.(struct)!
    it('type-checks interface field conformance', function()
       type_error([[
          local interface HasId id: integer end
-         struct Sample {implements(HasId); id: string = required;}
+         struct Sample {implements(HasId); id: string = property {required};}
       ]], 'does not match definition in interface')
    end)
 
    it('type-checks getter, invariant and setter contracts', function()
       type_error('struct Sample {value: integer = property {default = 0, get = x -> "bad"};}', 'integer')
-      type_error('struct Sample {value: integer = required {invariant = x -> x + 1};}', 'boolean')
-      type_error('struct Sample {value: string = required {set = new -> do field = 4 end};}', 'string')
+      type_error('struct Sample {value: integer = property {required, invariant = x -> x._value + 1};}', 'boolean')
+      type_error('struct Sample {value: string = property {required, set = |self, new| -> do self._value = 4 end};}', 'string')
    end)
 
    it('type-checks constructor calls, public writes and named inputs', function()
-      type_error('struct Sample {constructor(auto); id: integer = required;}\nlocal x = Sample:create("bad")', 'integer')
-      type_error('struct Sample {constructor(auto); id: integer = required;}\nlocal x = Sample:create(1); x.id = "bad"', 'integer')
-      type_error('struct Sample {id: integer = required;}\nlocal x = Sample:from {}', 'missing')
+      type_error('struct Sample {constructor(auto); id: integer = property {required};}\nlocal x = Sample:create("bad")', 'integer')
+      type_error('struct Sample {constructor(auto); id: integer = property {required};}\nlocal x = Sample:create(1); x.id = "bad"', 'integer')
+      type_error('struct Sample {id: integer = property {required};}\nlocal x = Sample:from {}', 'missing')
    end)
 
-   it('does not expose backing fields in the public Teal type', function()
-      type_error('struct Sample {constructor(auto); id: integer = required;}\nlocal x = Sample:create(1); print(x._id)', '_id')
+   it('exposes typed raw backing fields including nil slots', function()
+      local value = run([[
+         struct Sample {
+            id: integer = property {required, readonly = true, invariant = x -> x._id > 0};
+            tag: string | nil = property {default = nil, get = x -> x._tag or "empty"};
+         }
+         local x = Sample:from {id = 3}
+         x._id = -1
+         x._tag = "first"
+         assert(x.tag == "first")
+         x._tag = nil
+         assert(x._tag == nil and x.tag == "empty")
+         return x
+      ]])
+      assert.has_error(function() value:validate() end, 'Sample.id: invariant failed')
+      type_error('struct Sample {id: integer = 0;} local x = Sample:from {} x._id = "bad"', 'integer')
+   end)
+
+   it('computes a read-only property from sibling fields and omits it from constructors', function()
+      local Sample = run([[
+         struct Sample {
+            constructor(auto);
+            remaining: integer = property {get = self -> self.finish - self.offset};
+            finish: integer = property {required, invariant = self -> self.remaining >= 0};
+            offset: integer = 1;
+         }
+         return Sample
+      ]])
+      local x = Sample:create(6)
+      assert.equals(5, x.remaining)
+      assert.is_nil(rawget(x, '_remaining'))
+      assert.has_error(function() x.offset = 7 end, 'Sample.finish: invariant failed')
+      assert.equals(1, x.offset)
+      x.offset = 2
+      assert.equals(4, x.remaining)
+      assert.has_error(function() x.remaining = 1 end, 'Sample.remaining: property is readonly')
+      assert.has_error(function() Sample:from {finish = 6, remaining = 1} end, "Sample: unknown constructor field 'remaining'")
+      assert.has_error(function() Sample:create(6, 1, 1) end, 'Sample: too many constructor arguments')
+      type_error('struct Sample {v: integer = property {get = self -> 1};} local x = Sample:from {v = 1}', 'v')
+   end)
+
+   it('rolls back all raw writes when a setter throws', function()
+      local x = run([[
+         struct Sample {
+            value: integer = property {default = 1, set = |self, n| -> do
+               self._value = n
+               if n == 0 then self._other = "changed"; error("zero", 0) end
+            end};
+            other: string | nil = nil;
+         }
+         return Sample:from {}
+      ]])
+      assert.has_error(function() x.value = 0 end, 'zero')
+      assert.equals(1, x._value)
+      assert.is_nil(x._other)
    end)
 
    it('rejects the removed deriving header', function()
@@ -256,12 +309,16 @@ local macro (struct)! = structs.(struct)!
    end)
 
    it('diagnoses malformed metadata and naming conflicts', function()
-      rejects('struct Sample(T) {value: T = required;}', 'generic parameters are deferred')
+      rejects('struct Sample(T) {value: T = property {required};}', 'generic parameters are deferred')
       rejects('struct Sample {constructor(manual); value: integer = 0;}', 'constructor only accepts auto')
       rejects('struct Sample {value: integer = 0; _value: integer = 1;}', 'backing field collision')
       rejects('struct Sample {value: integer = 0; value: integer = 1;}', 'duplicate field')
-      rejects('struct Sample {value: integer = required {set = |field, new| -> do field = new end};}', 'exactly one value parameter')
-      rejects('struct Sample {value: integer = required {set = field -> field};}', 'cannot shadow')
-      rejects('struct Sample {value: integer = required {typo = true};}', 'unknown property option')
+      rejects('struct Sample {value: integer = required;}', 'use property { required }')
+      rejects('struct Sample {value: integer = property {required, default = 1};}', 'required and default')
+      rejects('struct Sample {value: integer = property {required, required};}', 'duplicate metadata')
+      rejects('struct Sample {value: integer = property {required, set = n -> n};}', 'set expects self and the new value')
+      rejects('struct Sample {value: integer = property {get = || -> 1};}', 'get expects self')
+      rejects('struct Sample {value: integer = property {get = x -> 1, readonly = false};}', 'computed property is read-only')
+      rejects('struct Sample {value: integer = property {required, typo = true};}', 'unknown property option')
    end)
 end)

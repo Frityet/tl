@@ -23,7 +23,7 @@ local record parser
 
    parse: function(input: string, filename: string, parse_lang?: ParseLang): types.Node, {Error}, {string}
    parse_blocks: function(input: Block, filename: string, parse_lang?: ParseLang): types.Node, {Error}, {string}
-   parse_program: function(tokens: {Token}, errs: {Error}, filename?: string, parse_lang?: ParseLang): types.Node, {string}
+   parse_program: function(tokens: {Token}, errs: {Error}, filename?: string, parse_lang?: ParseLang, expansions?: ast.MacroExpansions): types.Node, {string}
    parse_program_block: function(input: Block, filename: string, parse_lang?: ParseLang): types.Node, {Error}, {string}
    operator: function(ast.Node, integer, string): ast.Operator
 
@@ -59,10 +59,11 @@ function parser.parse(input: string, filename: string, parse_lang?: parser.Parse
    return ast_nodes, read_errs, required
 end
 
-function parser.parse_program(tokens: {Token}, errs: {Error}, filename?: string, parse_lang?: parser.ParseLang): types.Node, {string}
+function parser.parse_program(tokens: {Token}, errs: {Error}, filename?: string, parse_lang?: parser.ParseLang, expansions?: ast.MacroExpansions): types.Node, {string}
    errs = errs or {}
-   local block_ast, warnings = reader.read_program(tokens, errs, filename, parse_lang, nil, nil, nil, nil, nil, true)
-   local ast_nodes, parse_errs, required = ast.parse_program_block(block_ast, filename or "input", parse_lang)
+   local sites: block.MacroExpansions = expansions and {}
+   local block_ast, warnings = reader.read_program(tokens, errs, filename, parse_lang, nil, nil, nil, nil, nil, true, sites)
+   local ast_nodes, parse_errs, required = ast.parse_program_block(block_ast, filename or "input", parse_lang, #errs == 0 and sites or nil, expansions)
    (ast_nodes as ast.Node).macro_warnings = warnings
    for _, e in ipairs(parse_errs) do
       table.insert(errs, e)

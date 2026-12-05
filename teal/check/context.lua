@@ -1247,6 +1247,14 @@ function Context:report_table_context(node, expected)
    return true
 end
 
+local function bind_receiver(t, receiver)
+   return (types.map(receiver, t, {
+      ["self"] = function(bound, _typ)
+         return bound, true
+      end,
+   }))
+end
+
 function Context:resolve_for_call(func, args, is_method)
 
    if self.feat_lax and is_unknown(func) then
@@ -1285,11 +1293,7 @@ function Context:resolve_for_call(func, args, is_method)
       func = func.meta_fields["__call"]
       func = self:to_structural(func)
 
-      func = types.map(interface_type, func, {
-         ["self"] = function(iface, _typ)
-            return iface, true
-         end,
-      })
+      func = bind_receiver(func, interface_type)
       is_method = true
    end
 
@@ -1333,6 +1337,7 @@ do
          end
       end
    end
+
 
 
 
@@ -1402,7 +1407,7 @@ do
       end
 
       local function is_method_mismatch(self, w, arg1, farg1, cm)
-         if cm == "method" or not farg1 then
+         if cm == "method" or cm == "metamethod" or not farg1 then
             return false
          end
          if not (arg1 and self:is_a(arg1, farg1)) then
@@ -1521,9 +1526,12 @@ do
       end
    end
 
-   local function should_warn_dot(node, e1, is_method)
+   local function call_mode(node, e1, is_method, is_metamethod)
       if is_method then
          return "method"
+      end
+      if is_metamethod then
+         return "metamethod"
       end
       if node_is_funcall(node) and e1 and e1.receiver then
          local receiver = e1.receiver
@@ -1537,7 +1545,7 @@ do
       return "plain"
    end
 
-   function Context:type_check_function_call(node, func, args, argdelta, or_args, or_rets, e1, e2)
+   function Context:type_check_function_call(node, func, args, argdelta, or_args, or_rets, e1, e2, is_metamethod)
       e1 = e1 or node.e1
       e2 = e2 or node.e2
 
@@ -1567,7 +1575,7 @@ do
          end
       end
 
-      local cm = should_warn_dot(node, e1, is_method)
+      local cm = call_mode(node, e1, is_method, is_metamethod)
 
       local errs
       local f, ret
@@ -1865,11 +1873,18 @@ function Context:check_metamethod(node, method_name, a, b, orig_a, orig_b, flipp
          e2[2], e2[1] = e2[1], e2[2]
       end
 
+
+
+
+      if method_name ~= "__is" then
+         local receiver = meta_on_operator == 1 and orig_a or orig_b
+         if receiver.typename == "self" then receiver = self:type_of_self(receiver) end
+         metamethod = bind_receiver(self:to_structural(metamethod), receiver)
+      end
+
       local mtdelta = metamethod.typename == "function" and metamethod.is_method and -1 or 0
-      local ret_call = self:type_check_function_call(node, metamethod, args, mtdelta, nil, nil, node, e2)
-      local ret_unary = untuple(ret_call)
-      local ret = self:to_structural(ret_unary)
-      return ret, meta_on_operator
+      local ret_call = self:type_check_function_call(node, metamethod, args, mtdelta, nil, nil, node, e2, true)
+      return untuple(ret_call), meta_on_operator
    else
       return nil, nil
    end

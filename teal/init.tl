@@ -1,4 +1,5 @@
 --#pragma strict_nil off
+local type MacroExpansions = require("teal.ast").MacroExpansions
 local type check = require("teal.check.check")
 local type diagnostics = require("teal.diagnostics.model")
 local type environment = require("teal.environment")
@@ -91,7 +92,7 @@ local record teal
       lexical_errors: LexError
 
       get_token_at: function(self, line: integer, column: integer): string
-      parse: function(self): ParseTree, ParseError
+      parse: function(self, expansions?: MacroExpansions): ParseTree, ParseError
 
       -- private:
       env: Env
@@ -313,9 +314,9 @@ function TokenList:get_token_at(line: integer, column: integer): string
    return lexer.get_token_at(self.tokens, line, column)
 end
 
-function TokenList:parse(): ParseTree, ParseError
+function TokenList:parse(expansions?: MacroExpansions): ParseTree, ParseError
    local errs = self.lexical_errors as {teal.Error} or {}
-   local ast, required_modules = parser.parse_program(self.tokens, errs, self.filename)
+   local ast, required_modules = parser.parse_program(self.tokens, errs, self.filename, nil, expansions)
 
    if #errs > 0 and not self.env.keep_going then
       environment.register_failed(self.env, self.filename, errs, (ast as parser.Node).macro_warnings)

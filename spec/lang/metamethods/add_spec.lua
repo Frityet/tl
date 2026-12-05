@@ -70,6 +70,37 @@ describe("binary metamethod __add", function()
       print((10 + s).x)
    ]]))
 
+   it("binds self to the operand that declares the metamethod and preserves its type arguments", util.check([[
+      local interface Left<T> is {T}
+         metamethod __add: function(self, integer): self
+         metamethod __unm: function(self): self
+      end
+
+      local interface Right<T> is {T}
+         metamethod __add: function(integer, self): self
+      end
+
+      local record Owner
+         left: Left<integer>
+         right: Right<string>
+      end
+
+      function Owner:step(offset: integer): Left<integer>, Right<string>, Left<integer>
+         return self.left + offset, offset + self.right, -self.left
+      end
+   ]]))
+
+   it("preserves a nominal generic return type declared by an operator", util.check([[
+      local interface Value<T> is {T}
+         metamethod __add: function(Value<T>, integer): Value<T>
+      end
+
+      local function step(value: Value<string>): Value<string>
+         return value + 1
+      end
+      return step
+   ]]))
+
    it("preserves nominal type checking when resolving metamethods for operators", util.check_type_error([[
       local type Temperature = record
          n: number

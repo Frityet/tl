@@ -289,6 +289,7 @@ local ast = {}
 
 
 
+
 local attributes = {
    ["const"] = true,
    ["close"] = true,
@@ -374,6 +375,11 @@ local op_kinds = {
    op_dot = { op = ".", arity = 2 },
    op_colon = { op = ":", arity = 2 },
 }
+
+
+
+
+
 
 
 
@@ -705,6 +711,8 @@ local function parse_statements(state, block, toplevel)
          end
       elseif item_block.kind ~= "hashbang" then
          parsed_item = parse_block(state, item_block)
+         local tracked = state.expansion_nodes and state.expansion_nodes[item_block]
+         if tracked then tracked.parsed = parsed_item end
          if parsed_item then
             if pending_comments and comment_node_kinds[item_block.kind] then
                local attached = extract_attached_comments(pending_comments, item_block)
@@ -812,6 +820,7 @@ end
 parse_expression = function(state, block)
    if not block then return nil end
 
+   local tracked = state.expansion_nodes and state.expansion_nodes[block]
    local kind = block.kind
    local op_info = op_kinds[kind]
 
@@ -884,12 +893,14 @@ parse_expression = function(state, block)
             end
          end
       end
+      if tracked then tracked.parsed = node end
       node.optional_chain = node.safe_navigation or
       ((op_info.op == "." or op_info.op == ":" or op_info.op == "@index" or op_info.op == "@funcall") and node.e1.optional_chain)
       return node
    end
 
    local node = new_node(state, block)
+   if tracked then tracked.parsed = node end
 
    if kind == "conditional" then
       node.e1 = parse_expression(state, block[1]) or new_node(state, block, "error_node")
@@ -1801,14 +1812,49 @@ function ast.lower_block(input)
    return node
 end
 
-local function parse_root(input, filename, parse_lang, compact_macro_quotes)
+local function parse_root(input, filename, parse_lang, compact_macro_quotes, sites, expansions)
    filename = filename or "input"
    if not input then
       return nil, { { filename = filename, y = 1, x = 1, msg = "input is nil" } }, {}
    end
 
    local state = new_parse_state(input, filename, parse_lang, compact_macro_quotes)
+
+
+
+   if expansions and sites and next(sites) then
+      state.expansion_nodes = {}
+      for _, row in pairs(sites) do
+         for _, site in pairs(row) do
+            if site.kind == "statements" then
+               for _, child in ipairs(site) do state.expansion_nodes[child] = {} end
+            else
+               state.expansion_nodes[site] = {}
+            end
+         end
+      end
+   end
    local nodes = parse_statements(state, input, true)
+   if state.expansion_nodes and #state.errs == 0 then
+      local preview_state = new_parse_state(input, filename, parse_lang, compact_macro_quotes)
+      for y, row in pairs(sites) do
+         local results = {}
+         expansions[y] = results
+         for x, site in pairs(row) do
+            if site.kind == "statements" then
+               local seq = new_node(state, site)
+               for _, child in ipairs(site) do
+                  if child.kind ~= "comment" and child.kind ~= ";" then
+                     table.insert(seq, state.expansion_nodes[child].parsed or parse_block(preview_state, child))
+                  end
+               end
+               results[x] = seq
+            else
+               results[x] = state.expansion_nodes[site].parsed or parse_block(preview_state, site)
+            end
+         end
+      end
+   end
 
    errors.clear_redundant_errors(state.errs)
    return nodes, state.errs, state.required_modules
@@ -1826,8 +1872,8 @@ function ast.parse(input, filename, parse_lang)
    return ast.parse_blocks(input, filename, parse_lang)
 end
 
-function ast.parse_program_block(input, filename, parse_lang)
-   return ast.parse_blocks(input, filename, parse_lang)
+function ast.parse_program_block(input, filename, parse_lang, sites, expansions)
+   return parse_root(input, filename, parse_lang, false, sites, expansions)
 end
 
 local function new_generic(state, block, typeargs, typ)
@@ -1939,6 +1985,36 @@ parse_where_clause = function(state, block, def)
    node.exp = parse_expression(state, block[BLOCK_INDEXES.MACROEXP.EXP])
    return node
 end
+
+local metamethod_names = {
+   ["__add"] = true,
+   ["__sub"] = true,
+   ["__mul"] = true,
+   ["__div"] = true,
+   ["__mod"] = true,
+   ["__pow"] = true,
+   ["__unm"] = true,
+   ["__idiv"] = true,
+   ["__band"] = true,
+   ["__bor"] = true,
+   ["__bxor"] = true,
+   ["__bnot"] = true,
+   ["__shl"] = true,
+   ["__shr"] = true,
+   ["__concat"] = true,
+   ["__len"] = true,
+   ["__eq"] = true,
+   ["__lt"] = true,
+   ["__le"] = true,
+   ["__index"] = true,
+   ["__newindex"] = true,
+   ["__call"] = true,
+   ["__tostring"] = true,
+   ["__pairs"] = true,
+   ["__gc"] = true,
+   ["__close"] = true,
+   ["__is"] = true,
+}
 
 local function store_field_in_record(state, block, name, newt, def, meta, comments)
    local fields
@@ -2099,6 +2175,9 @@ parse_record_like_type = function(state, block, typename)
                field_name = string_contents(name_node.tk) or ""
             else
                field_name = name_node and name_node.tk or ""
+            end
+            if meta and not metamethod_names[field_name] then
+               fail(state, name_node or fld, "not a valid metamethod: " .. field_name)
             end
             local t = parse_type(state, fld[BLOCK_INDEXES.RECORD_FIELD.TYPE])
             if t.typename == "function" and t.maybe_method then

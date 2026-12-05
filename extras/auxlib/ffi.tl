@@ -5,7 +5,15 @@ local ffi = require("ffi")
 --- Declare typed bindings to C libraries through LuaJIT FFI.
 --- The macro converts C types to Teal types. The module registers the C
 --- declarations with LuaJIT when it loads the library.
-local record Bindings end
+local record Bindings
+   type CType = ffi.CType
+   type CData = ffi.CData
+   type CInteger = integer | ffi.CInteger
+   new: function<T is CData>(ffi.TypeSpec, ...: any): T
+   typeof: function(ffi.TypeSpec, ...: any): ffi.CType
+   sizeof: function(ffi.TypeSpec, ? integer): integer | nil
+   istype: function(any, any): boolean
+end
 
 local registered: {string:string | nil} = {}
 local next_namespace = 0
@@ -278,6 +286,215 @@ macro Bindings.ffi!(declaration: Statement): Statement
    local out = block("statements")
    table.insert(out, declaration)
    table.insert(out, `require("auxlib.ffi").bind($name, $cdef, $names)`)
+   return out
+end
+
+--- Allocate raw cdata. This is LuaJIT's ffi.new and bypasses a cstruct __new.
+Bindings.new = ffi.new
+Bindings.typeof = ffi.typeof
+Bindings.sizeof = ffi.sizeof
+Bindings.istype = ffi.istype
+
+local next_struct = 0
+
+function Bindings.bind_struct<T>(class: T, fields: string, hooks: {string})
+   -- A private C tag gives each Teal declaration its own native type,
+   -- including when two declarations have identical fields.
+   local declaration: string
+   repeat
+      next_struct = next_struct + 1
+      declaration = "struct tl_auxlib_cstruct_" .. tostring(next_struct)
+   until not pcall(ffi.typeof, declaration)
+   ffi.cdef(declaration .. " {\n" .. fields .. "\n};")
+
+   local methods = class as {string:any}
+   -- The metatable stays fixed. Forward to the record so methods can be
+   -- defined after the declaration, including hooks registered here.
+   local native_meta: {string:any} = {
+      __index = function(value: ffi.CData, key: any): any
+         local member = methods[key as string]
+         if member ~= nil then return member end
+         local index = methods.__index
+         if index then return (index as function(ffi.CData, any): any)(value, key) end
+         error("unknown cstruct member " .. tostring(key), 2)
+      end,
+   }
+   for _, name in ipairs(hooks) do
+      if name == "__new" then
+         native_meta.__new = function(ctype: ffi.CType, ...: any): any
+            return (methods.__new as function(T, ffi.CType, ...: any): any)(class, ctype, ...)
+         end
+      elseif name ~= "__index" then
+         local hook = name
+         native_meta[hook] = function(...: any): any
+            return (methods[hook] as function(...: any): any)(...)
+         end
+      end
+   end
+   local ctype = ffi.metatype(declaration, native_meta)
+   methods.ctype = ctype
+   setmetatable(methods, {
+      __call = function(_: {string:any}, ...: any): any
+         return ctype(...)
+      end,
+   } as metatable<{string:any}>)
+end
+
+--- Define a non-generic record backed by native LuaJIT cdata.
+--- By default, the record forwards its arguments to the LuaJIT ctype.
+--- Use a named or positional native initializer. To expose a constructor
+--- that chooses the allocation size for a flexible array, declare `__new`.
+---
+--- Declare `metamethod __new: function(ffi.CType, ...: any): self`
+--- to provide a constructor. Implement it with a colon method and use
+--- `ffi.new(ty, ...)` to allocate raw cdata inside it.
+--- @param declaration One local record with a fixed C layout.
+--- @return The typed record and its native LuaJIT metatype registration.
+macro Bindings.cstruct!(declaration: Statement): Statement
+   local B = BLOCK_INDEXES
+   local R, F = B.RECORD, B.RECORD_FIELD
+   local statement = declaration[1]
+   assert(#declaration == 1 and statement.kind == "local_type", "cstruct: expected one local record")
+   local name = statement[B.LOCAL_TYPE.VAR]
+   local def = statement[B.LOCAL_TYPE.VALUE][B.NEWTYPE.TYPEDECL][B.TYPEDECL.TYPE]
+   assert(def.kind == "record", "cstruct: expected a non-generic record")
+   assert(not def[R.ARRAY_TYPE] and not def[R.WHERE_CLAUSE], "cstruct: the decorator defines the native layout and type test")
+
+   local native = block("identifier")
+   native.tk = "__auxlib_cstruct_ffi_" .. name.tk .. "_" .. tostring(name.y) .. "_" .. tostring(name.x)
+   local boilerplate = ```
+      local $native = require("ffi")
+      local record $name is userdata, $native.CData
+         where $native.istype($name.ctype, self)
+         record Init end
+         ctype: $native.CType
+         metamethod __call: function(self, ...: any): self
+      end
+   ```
+   local template = boilerplate[2][B.LOCAL_TYPE.VALUE][B.NEWTYPE.TYPEDECL][B.TYPEDECL.TYPE]
+   local init_record = template[R.FIELDS][1][B.LOCAL_TYPE.VALUE][B.NEWTYPE.TYPEDECL][B.TYPEDECL.TYPE]
+   local call_field = template[R.META_FIELDS][1]
+   local call_args = call_field[F.TYPE][B.FUNCTION_TYPE.ARGS][1]
+   local fields = def[R.FIELDS]
+   local c_fields, hooks = {}, {}
+   local seen = {Init = true, ctype = true}
+   local flexible = false
+
+   local cdata = (`nil as $native.CData`)[B.OP.E2]
+   local types = {
+      integer = (`nil as integer`)[B.OP.E2],
+      number = (`nil as number`)[B.OP.E2],
+      boolean = (`nil as boolean`)[B.OP.E2],
+      wide_integer = (`nil as $native.CInteger`)[B.OP.E2],
+   }
+   local scalars = {
+      integer = {"int32_t", "integer"}, number = {"double", "number"}, boolean = {"bool", "boolean"},
+      char = {"char", "integer"}, schar = {"signed char", "integer"}, uchar = {"unsigned char", "integer"},
+      short = {"short", "integer"}, ushort = {"unsigned short", "integer"},
+      int = {"int", "integer"}, uint = {"unsigned int", "integer"},
+      long = {"long", "wide_integer"}, ulong = {"unsigned long", "wide_integer"},
+      longlong = {"long long", "wide_integer"}, ulonglong = {"unsigned long long", "wide_integer"},
+      int8_t = {"int8_t", "integer"}, uint8_t = {"uint8_t", "integer"},
+      int16_t = {"int16_t", "integer"}, uint16_t = {"uint16_t", "integer"},
+      int32_t = {"int32_t", "integer"}, uint32_t = {"uint32_t", "integer"},
+      int64_t = {"int64_t", "wide_integer"}, uint64_t = {"uint64_t", "wide_integer"},
+      size_t = {"size_t", "wide_integer"}, ptrdiff_t = {"ptrdiff_t", "wide_integer"},
+      float = {"float", "number"}, double = {"double", "number"}, bool = {"bool", "boolean"},
+   }
+   local function convert(typ, as_pointee)
+      assert(typ and typ.kind == "nominal_type", "cstruct: expected a C field type")
+      local tail = typ[#typ]
+      local args = tail.kind == "type_list" and tail
+      local kind = (args and typ[#typ - 1] or tail).tk
+      if kind == "ptr" or kind == "FlexibleArrayMember" or kind == "const" then
+         assert(args and #args == 1, "cstruct: " .. kind .. " expects one C type")
+         assert(kind ~= "const" or as_pointee, "cstruct: const is supported on pointer targets")
+         assert(kind ~= "FlexibleArrayMember" or not as_pointee, "cstruct: expected a fixed-size element type")
+         local c, tl, array = convert(args[1], kind ~= "FlexibleArrayMember")
+         assert(not array, "cstruct: a flexible array must be a trailing field")
+         if kind == "const" then return c .. " const", tl end
+         local view = tl and (`nil as $native.Array<$tl>`)[B.OP.E2] or cdata
+         if kind == "ptr" then return c .. " *", view, nil, (`nil as $view | nil`)[B.OP.E2] end
+         return c, view, "[?]", (`nil as {$tl} | nil`)[B.OP.E2]
+      end
+      assert(#typ == 1, "cstruct: expected a bare C scalar type")
+      if as_pointee and kind == "void" then return "void" end
+      local scalar = assert(scalars[kind], "cstruct: unsupported C field type " .. kind)
+      local read = types[scalar[2]]
+      local write = scalar[2] == "wide_integer" and (`nil as integer | $read`)[B.OP.E2] or read
+      return scalar[1], read, nil, write
+   end
+
+   for _, field in ipairs(fields) do
+      if field.kind ~= "comment" then
+         assert(field.kind == "record_field", "cstruct: expected a data field or metamethod")
+         assert(not flexible, "cstruct: a flexible array must be the last field")
+         local member = field[F.NAME].tk
+         assert(member:match("^[A-Za-z_][A-Za-z_0-9]*$"), "cstruct: invalid C field name " .. member)
+         assert(not seen[member], "cstruct: duplicate or reserved field " .. member)
+         seen[member] = true
+         local c, read, suffix, write = convert(field[F.TYPE], false)
+         local input = clone(field)
+         input[F.TYPE] = clone(write or read)
+         field[F.TYPE] = clone(read)
+         table.insert(init_record[R.FIELDS], input)
+         table.insert(c_fields, "   " .. c .. " " .. member .. (suffix or "") .. ";")
+         flexible = suffix ~= nil
+      end
+   end
+   assert(#c_fields > 0, "cstruct: expected at least one data field")
+
+   local new, meta_fields = nil, block("record_body")
+   for _, field in ipairs(def[R.META_FIELDS] or {}) do
+      if field.kind == "comment" then
+         table.insert(meta_fields, field)
+      else
+         local hook = field[F.NAME].tk
+         assert(hook ~= "__call" and hook ~= "__is" and not seen[hook], "cstruct: duplicate or reserved hook " .. hook)
+         seen[hook] = true
+         local signature = field[F.TYPE]
+         assert(signature.kind == "function" and not signature[B.FUNCTION_TYPE.MACROEXP], "cstruct: expected a function type for " .. hook)
+         local method = clone(field)
+         if hook == "__new" then
+            local args = signature[B.FUNCTION_TYPE.ARGS][1]
+            local first = args[1]
+            local ctype = first and first[B.ARGUMENT_TYPE.TYPE]
+            assert(ctype and ctype.kind == "nominal_type" and ctype[#ctype].tk == "CType",
+               "cstruct: __new takes ffi.CType as its first parameter")
+            local method_args = method[F.TYPE][B.FUNCTION_TYPE.ARGS][1]
+            local receiver = clone(call_args[1])
+            local receiver_name = block("identifier")
+            receiver_name.tk = "self"
+            receiver[B.ARGUMENT_TYPE.NAME] = receiver_name
+            table.insert(method_args, 1, receiver)
+            new = clone(signature)
+            new[B.FUNCTION_TYPE.ARGS][1][1] = clone(call_args[1])
+         else
+            table.insert(meta_fields, field)
+         end
+         table.insert(fields, method)
+         table.insert(hooks, hook)
+      end
+   end
+   if new then
+      call_field[F.TYPE] = new
+   end
+   table.insert(meta_fields, call_field)
+   def[R.META_FIELDS] = meta_fields
+   def[R.WHERE_CLAUSE] = template[R.WHERE_CLAUSE]
+   local interfaces = def[R.INTERFACES] or block("interface_list")
+   for _, iface in ipairs(template[R.INTERFACES]) do table.insert(interfaces, iface) end
+   def[R.INTERFACES] = interfaces
+   table.insert(def, block("userdata"))
+   for _, field in ipairs(template[R.FIELDS]) do table.insert(fields, field) end
+
+   local cdef = block("string")
+   cdef.tk = string.format("%q", table.concat(c_fields, "\n"))
+   local native_hooks = to_block(hooks)
+   local out = block("statements")
+   table.insert(out, boilerplate[1])
+   table.insert(out, statement)
+   table.insert(out, `require("auxlib.ffi").bind_struct($name, $cdef, $native_hooks)`)
    return out
 end
 

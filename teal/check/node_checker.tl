@@ -28,7 +28,7 @@ local record node_checker
       fdb: FactDatabase
 
       type_check_funcall: function(self, node: Node, a: Type, b: TupleType, argdelta?: integer): InvalidOrTupleType
-      type_check_function_call: function(self, node: Node, func: Type, args: TupleType, argdelta: integer, or_args ?: TupleType, or_rets ?: TupleType, e1?: Node, e2?: {Node}): InvalidOrTupleType, FunctionType
+      type_check_function_call: function(self, node: Node, func: Type, args: TupleType, argdelta: integer, or_args ?: TupleType, or_rets ?: TupleType, e1?: Node, e2?: {Node}, is_metamethod?: boolean): InvalidOrTupleType, FunctionType
       type_check_index: function(self, anode: Node, bnode: Node, a: Type, b: Type): Type
       match_all_record_field_names: function(self, node: Node, a: RecordLikeType, field_names: {string}, errmsg: string): Type
    end

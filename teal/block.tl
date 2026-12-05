@@ -143,6 +143,8 @@ local record block
       lines: {integer}
    end
 
+   type MacroExpansions = {integer: {integer: Block}}
+
    enum BlockLang
       "lua"
       "tl"

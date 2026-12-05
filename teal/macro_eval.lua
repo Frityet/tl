@@ -47,6 +47,7 @@ local macro_eval = {}
 
 
 
+
 local function clone_value(v, splice_name, keep_positions)
    if type(v) ~= "table" or not v.kind then
       local subject = splice_name and ("macro splice '$" .. splice_name .. "'") or "macro clone"
@@ -807,11 +808,18 @@ eval_macro_invocation = function(b, filename, env, errs, context)
       return b
    end
    if operator_use and context == "expr" then
-      return {
+      checked = {
          kind = "paren", tk = "(", f = filename, y = b.y, x = b.x,
          [BLOCK_INDEXES.PAREN.EXP] = checked,
          [BLOCK_INDEXES.PAREN.OPERATOR_GROUPING] = { kind = "operator_grouping", tk = "", f = filename, y = b.y, x = b.x },
       }
+   end
+   if env.expansions then
+      local site = mname_block
+      while site.kind == "op_dot" do site = site[BLOCK_INDEXES.OP.E2] end
+      local line = env.expansions[site.y] or {}
+      line[site.x] = checked
+      env.expansions[site.y] = line
    end
    return checked
 end
@@ -977,8 +985,9 @@ local function remove_macro_only_requires(node, imported_aliases)
    for i = at + 1, count do node[i] = nil end
 end
 
-function macro_eval.compile_all_and_expand(node, filename, read_lang, errs)
+function macro_eval.compile_all_and_expand(node, filename, read_lang, errs, expansions)
    local env = macro_eval.new_env(errs)
+   env.expansions = expansions
    local aliases = {}
 
    local collected_operators = {}

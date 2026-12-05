@@ -555,6 +555,7 @@ local ast = {}
 
 
 
+
 local attributes = {
    ["const"] = true,
    ["close"] = true,
@@ -640,6 +641,11 @@ local op_kinds = {
    op_dot = { op = ".", arity = 2 },
    op_colon = { op = ":", arity = 2 },
 }
+
+
+
+
+
 
 
 
@@ -971,6 +977,8 @@ local function parse_statements(state, block, toplevel)
          end
       elseif item_block.kind ~= "hashbang" then
          parsed_item = parse_block(state, item_block)
+         local tracked = state.expansion_nodes and state.expansion_nodes[item_block]
+         if tracked then tracked.parsed = parsed_item end
          if parsed_item then
             if pending_comments and comment_node_kinds[item_block.kind] then
                local attached = extract_attached_comments(pending_comments, item_block)
@@ -1078,6 +1086,7 @@ end
 parse_expression = function(state, block)
    if not block then return nil end
 
+   local tracked = state.expansion_nodes and state.expansion_nodes[block]
    local kind = block.kind
    local op_info = op_kinds[kind]
 
@@ -1150,12 +1159,14 @@ parse_expression = function(state, block)
             end
          end
       end
+      if tracked then tracked.parsed = node end
       node.optional_chain = node.safe_navigation or
       ((op_info.op == "." or op_info.op == ":" or op_info.op == "@index" or op_info.op == "@funcall") and node.e1.optional_chain)
       return node
    end
 
    local node = new_node(state, block)
+   if tracked then tracked.parsed = node end
 
    if kind == "conditional" then
       node.e1 = parse_expression(state, block[1]) or new_node(state, block, "error_node")
@@ -2067,14 +2078,49 @@ function ast.lower_block(input)
    return node
 end
 
-local function parse_root(input, filename, parse_lang, compact_macro_quotes)
+local function parse_root(input, filename, parse_lang, compact_macro_quotes, sites, expansions)
    filename = filename or "input"
    if not input then
       return nil, { { filename = filename, y = 1, x = 1, msg = "input is nil" } }, {}
    end
 
    local state = new_parse_state(input, filename, parse_lang, compact_macro_quotes)
+
+
+
+   if expansions and sites and next(sites) then
+      state.expansion_nodes = {}
+      for _, row in pairs(sites) do
+         for _, site in pairs(row) do
+            if site.kind == "statements" then
+               for _, child in ipairs(site) do state.expansion_nodes[child] = {} end
+            else
+               state.expansion_nodes[site] = {}
+            end
+         end
+      end
+   end
    local nodes = parse_statements(state, input, true)
+   if state.expansion_nodes and #state.errs == 0 then
+      local preview_state = new_parse_state(input, filename, parse_lang, compact_macro_quotes)
+      for y, row in pairs(sites) do
+         local results = {}
+         expansions[y] = results
+         for x, site in pairs(row) do
+            if site.kind == "statements" then
+               local seq = new_node(state, site)
+               for _, child in ipairs(site) do
+                  if child.kind ~= "comment" and child.kind ~= ";" then
+                     table.insert(seq, state.expansion_nodes[child].parsed or parse_block(preview_state, child))
+                  end
+               end
+               results[x] = seq
+            else
+               results[x] = state.expansion_nodes[site].parsed or parse_block(preview_state, site)
+            end
+         end
+      end
+   end
 
    errors.clear_redundant_errors(state.errs)
    return nodes, state.errs, state.required_modules
@@ -2092,8 +2138,8 @@ function ast.parse(input, filename, parse_lang)
    return ast.parse_blocks(input, filename, parse_lang)
 end
 
-function ast.parse_program_block(input, filename, parse_lang)
-   return ast.parse_blocks(input, filename, parse_lang)
+function ast.parse_program_block(input, filename, parse_lang, sites, expansions)
+   return parse_root(input, filename, parse_lang, false, sites, expansions)
 end
 
 local function new_generic(state, block, typeargs, typ)
@@ -2205,6 +2251,36 @@ parse_where_clause = function(state, block, def)
    node.exp = parse_expression(state, block[BLOCK_INDEXES.MACROEXP.EXP])
    return node
 end
+
+local metamethod_names = {
+   ["__add"] = true,
+   ["__sub"] = true,
+   ["__mul"] = true,
+   ["__div"] = true,
+   ["__mod"] = true,
+   ["__pow"] = true,
+   ["__unm"] = true,
+   ["__idiv"] = true,
+   ["__band"] = true,
+   ["__bor"] = true,
+   ["__bxor"] = true,
+   ["__bnot"] = true,
+   ["__shl"] = true,
+   ["__shr"] = true,
+   ["__concat"] = true,
+   ["__len"] = true,
+   ["__eq"] = true,
+   ["__lt"] = true,
+   ["__le"] = true,
+   ["__index"] = true,
+   ["__newindex"] = true,
+   ["__call"] = true,
+   ["__tostring"] = true,
+   ["__pairs"] = true,
+   ["__gc"] = true,
+   ["__close"] = true,
+   ["__is"] = true,
+}
 
 local function store_field_in_record(state, block, name, newt, def, meta, comments)
    local fields
@@ -2365,6 +2441,9 @@ parse_record_like_type = function(state, block, typename)
                field_name = string_contents(name_node.tk) or ""
             else
                field_name = name_node and name_node.tk or ""
+            end
+            if meta and not metamethod_names[field_name] then
+               fail(state, name_node or fld, "not a valid metamethod: " .. field_name)
             end
             local t = parse_type(state, fld[BLOCK_INDEXES.RECORD_FIELD.TYPE])
             if t.typename == "function" and t.maybe_method then
@@ -2743,6 +2822,8 @@ local errors = require("teal.errors")
 
 
 local block = { Block = {}, Source = {} }
+
+
 
 
 
@@ -4923,6 +5004,14 @@ function Context:report_table_context(node, expected)
    return true
 end
 
+local function bind_receiver(t, receiver)
+   return (types.map(receiver, t, {
+      ["self"] = function(bound, _typ)
+         return bound, true
+      end,
+   }))
+end
+
 function Context:resolve_for_call(func, args, is_method)
 
    if self.feat_lax and is_unknown(func) then
@@ -4961,11 +5050,7 @@ function Context:resolve_for_call(func, args, is_method)
       func = func.meta_fields["__call"]
       func = self:to_structural(func)
 
-      func = types.map(interface_type, func, {
-         ["self"] = function(iface, _typ)
-            return iface, true
-         end,
-      })
+      func = bind_receiver(func, interface_type)
       is_method = true
    end
 
@@ -5009,6 +5094,7 @@ do
          end
       end
    end
+
 
 
 
@@ -5078,7 +5164,7 @@ do
       end
 
       local function is_method_mismatch(self, w, arg1, farg1, cm)
-         if cm == "method" or not farg1 then
+         if cm == "method" or cm == "metamethod" or not farg1 then
             return false
          end
          if not (arg1 and self:is_a(arg1, farg1)) then
@@ -5197,9 +5283,12 @@ do
       end
    end
 
-   local function should_warn_dot(node, e1, is_method)
+   local function call_mode(node, e1, is_method, is_metamethod)
       if is_method then
          return "method"
+      end
+      if is_metamethod then
+         return "metamethod"
       end
       if node_is_funcall(node) and e1 and e1.receiver then
          local receiver = e1.receiver
@@ -5213,7 +5302,7 @@ do
       return "plain"
    end
 
-   function Context:type_check_function_call(node, func, args, argdelta, or_args, or_rets, e1, e2)
+   function Context:type_check_function_call(node, func, args, argdelta, or_args, or_rets, e1, e2, is_metamethod)
       e1 = e1 or node.e1
       e2 = e2 or node.e2
 
@@ -5243,7 +5332,7 @@ do
          end
       end
 
-      local cm = should_warn_dot(node, e1, is_method)
+      local cm = call_mode(node, e1, is_method, is_metamethod)
 
       local errs
       local f, ret
@@ -5541,11 +5630,18 @@ function Context:check_metamethod(node, method_name, a, b, orig_a, orig_b, flipp
          e2[2], e2[1] = e2[1], e2[2]
       end
 
+
+
+
+      if method_name ~= "__is" then
+         local receiver = meta_on_operator == 1 and orig_a or orig_b
+         if receiver.typename == "self" then receiver = self:type_of_self(receiver) end
+         metamethod = bind_receiver(self:to_structural(metamethod), receiver)
+      end
+
       local mtdelta = metamethod.typename == "function" and metamethod.is_method and -1 or 0
-      local ret_call = self:type_check_function_call(node, metamethod, args, mtdelta, nil, nil, node, e2)
-      local ret_unary = untuple(ret_call)
-      local ret = self:to_structural(ret_unary)
-      return ret, meta_on_operator
+      local ret_call = self:type_check_function_call(node, metamethod, args, mtdelta, nil, nil, node, e2, true)
+      return untuple(ret_call), meta_on_operator
    else
       return nil, nil
    end
@@ -8696,6 +8792,28 @@ local relational_binop = {
    },
 }
 
+local function check_union_order(self, node, a, b)
+   local reverse = flip_binop_to_metamethod[node.op.op]
+   if reverse then a, b = b, a end
+   local method = reverse or binop_to_metamethod[node.op.op]
+   local left = a.typename == "union" and a.types or { a }
+   local right = b.typename == "union" and b.types or { b }
+   for _, lhs in ipairs(left) do
+      for _, rhs in ipairs(right) do
+         local lhs_type, rhs_type = self:to_structural(lhs), self:to_structural(rhs)
+         local builtin = relational_binop[lhs_type.typename]
+         if not (builtin and builtin[rhs_type.typename]) then
+
+
+            local probe = node_at(node, { kind = "op", op = node.op, e1 = node.e1, e2 = node.e2 })
+            local result = self:check_metamethod(probe, method, lhs_type, rhs_type, lhs, rhs, reverse ~= nil)
+            if not result or probe.expanded then return false end
+         end
+      end
+   end
+   return true
+end
+
 local equality_binop = {
    ["number"] = {
       ["number"] = "boolean",
@@ -11201,6 +11319,13 @@ visit_node.cbs = {
             end
 
             local types_op = binop_types[node.op.op]
+            if types_op == relational_binop and (ra.typename == "union" or rb.typename == "union") then
+               if not check_union_order(self, node, ra.typename == "union" and ra or ua, rb.typename == "union" and rb or ub) then
+                  return self.errs:invalid_at(node, "cannot use operator '" .. node.op.op .. "' for types %s and %s", ua, ub)
+               end
+               return a_type(node, "boolean", {})
+            end
+
             if self.env.opts.gen_target == "luajit" and types_op == integer_binop and
                (ra.fields or rb.fields) then
                return self.errs:invalid_at(node, "bit operator metamethods are not available in the LuaJIT 2.1 backport")
@@ -19136,6 +19261,7 @@ local macro_eval = {}
 
 
 
+
 local function clone_value(v, splice_name, keep_positions)
    if type(v) ~= "table" or not v.kind then
       local subject = splice_name and ("macro splice '$" .. splice_name .. "'") or "macro clone"
@@ -19896,11 +20022,18 @@ eval_macro_invocation = function(b, filename, env, errs, context)
       return b
    end
    if operator_use and context == "expr" then
-      return {
+      checked = {
          kind = "paren", tk = "(", f = filename, y = b.y, x = b.x,
          [BLOCK_INDEXES.PAREN.EXP] = checked,
          [BLOCK_INDEXES.PAREN.OPERATOR_GROUPING] = { kind = "operator_grouping", tk = "", f = filename, y = b.y, x = b.x },
       }
+   end
+   if env.expansions then
+      local site = mname_block
+      while site.kind == "op_dot" do site = site[BLOCK_INDEXES.OP.E2] end
+      local line = env.expansions[site.y] or {}
+      line[site.x] = checked
+      env.expansions[site.y] = line
    end
    return checked
 end
@@ -20066,8 +20199,9 @@ local function remove_macro_only_requires(node, imported_aliases)
    for i = at + 1, count do node[i] = nil end
 end
 
-function macro_eval.compile_all_and_expand(node, filename, read_lang, errs)
+function macro_eval.compile_all_and_expand(node, filename, read_lang, errs, expansions)
    local env = macro_eval.new_env(errs)
+   env.expansions = expansions
    local aliases = {}
 
    local collected_operators = {}
@@ -20449,10 +20583,11 @@ function parser.parse(input, filename, parse_lang)
    return ast_nodes, read_errs, required
 end
 
-function parser.parse_program(tokens, errs, filename, parse_lang)
+function parser.parse_program(tokens, errs, filename, parse_lang, expansions)
    errs = errs or {}
-   local block_ast, warnings = reader.read_program(tokens, errs, filename, parse_lang, nil, nil, nil, nil, nil, true)
-   local ast_nodes, parse_errs, required = ast.parse_program_block(block_ast, filename or "input", parse_lang);
+   local sites = expansions and {}
+   local block_ast, warnings = reader.read_program(tokens, errs, filename, parse_lang, nil, nil, nil, nil, nil, true, sites)
+   local ast_nodes, parse_errs, required = ast.parse_program_block(block_ast, filename or "input", parse_lang, #errs == 0 and sites or nil, expansions);
    (ast_nodes).macro_warnings = warnings
    for _, e in ipairs(parse_errs) do
       table.insert(errs, e)
@@ -25015,36 +25150,6 @@ read_enum_body = function(ps, i, def)
    return i, true
 end
 
-local metamethod_names = {
-   ["__add"] = true,
-   ["__sub"] = true,
-   ["__mul"] = true,
-   ["__div"] = true,
-   ["__mod"] = true,
-   ["__pow"] = true,
-   ["__unm"] = true,
-   ["__idiv"] = true,
-   ["__band"] = true,
-   ["__bor"] = true,
-   ["__bxor"] = true,
-   ["__bnot"] = true,
-   ["__shl"] = true,
-   ["__shr"] = true,
-   ["__concat"] = true,
-   ["__len"] = true,
-   ["__eq"] = true,
-   ["__lt"] = true,
-   ["__le"] = true,
-   ["__index"] = true,
-   ["__newindex"] = true,
-   ["__call"] = true,
-   ["__tostring"] = true,
-   ["__pairs"] = true,
-   ["__gc"] = true,
-   ["__close"] = true,
-   ["__is"] = true,
-}
-
 local function read_macroexp(ps, istart, iargs)
    local node = new_block(ps, istart, "macroexp")
 
@@ -25240,12 +25345,6 @@ read_record_body = function(ps, i, def)
                return fail(ps, i, "expected a type")
             end
 
-            local field_name
-            if v.kind == "string" then
-               field_name = lexer.string_contents(v.tk)
-            else
-               field_name = v.tk
-            end
             local current_fields = fields
             if is_metamethod then
                if not meta_fields then
@@ -25253,9 +25352,6 @@ read_record_body = function(ps, i, def)
                   def[BLOCK_INDEXES.RECORD.META_FIELDS] = meta_fields
                end
                current_fields = meta_fields
-               if not metamethod_names[field_name] then
-                  fail(ps, i - 1, "not a valid metamethod: " .. field_name)
-               end
             end
 
             append_comment_blocks(ps, comment_i, current_fields)
@@ -26065,7 +26161,7 @@ local function has_macro_tokens(text, tokens)
    return false
 end
 
-function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote, source, for_ast)
+function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote, source, for_ast, expansions)
    if read_program_depth == 0 then
       module_macro_cache = {}
       module_macro_missing = {}
@@ -26195,7 +26291,7 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
 
 
    if ps.features.needs_macro_pass and not skip_macro_expand and #errs == 0 then
-      node, warnings = macro_eval.compile_all_and_expand(node, filename, lang, errs)
+      node, warnings = macro_eval.compile_all_and_expand(node, filename, lang, errs, expansions)
    elseif ps.features.needs_macro_pass and not skip_macro_expand then
 
 

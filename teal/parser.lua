@@ -59,10 +59,11 @@ function parser.parse(input, filename, parse_lang)
    return ast_nodes, read_errs, required
 end
 
-function parser.parse_program(tokens, errs, filename, parse_lang)
+function parser.parse_program(tokens, errs, filename, parse_lang, expansions)
    errs = errs or {}
-   local block_ast, warnings = reader.read_program(tokens, errs, filename, parse_lang, nil, nil, nil, nil, nil, true)
-   local ast_nodes, parse_errs, required = ast.parse_program_block(block_ast, filename or "input", parse_lang);
+   local sites = expansions and {}
+   local block_ast, warnings = reader.read_program(tokens, errs, filename, parse_lang, nil, nil, nil, nil, nil, true, sites)
+   local ast_nodes, parse_errs, required = ast.parse_program_block(block_ast, filename or "input", parse_lang, #errs == 0 and sites or nil, expansions);
    (ast_nodes).macro_warnings = warnings
    for _, e in ipairs(parse_errs) do
       table.insert(errs, e)

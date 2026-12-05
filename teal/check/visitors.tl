@@ -202,6 +202,28 @@ local relational_binop: {TypeName:{TypeName:TypeName}} = {
    },
 }
 
+local function check_union_order(self: Context, node: Node, a: Type, b: Type): boolean
+   local reverse = flip_binop_to_metamethod[node.op.op]
+   if reverse then a, b = b, a end
+   local method = reverse or binop_to_metamethod[node.op.op]
+   local left = a is UnionType and a.types or {a}
+   local right = b is UnionType and b.types or {b}
+   for _, lhs in ipairs(left) do
+      for _, rhs in ipairs(right) do
+         local lhs_type, rhs_type = self:to_structural(lhs), self:to_structural(rhs)
+         local builtin = relational_binop[lhs_type.typename]
+         if not (builtin and builtin[rhs_type.typename]) then
+            -- Each pair must support the emitted comparison at runtime.
+            -- A macro expansion for one pair cannot replace the whole expression.
+            local probe = node_at(node, {kind = "op", op = node.op, e1 = node.e1, e2 = node.e2})
+            local result = self:check_metamethod(probe, method, lhs_type, rhs_type, lhs, rhs, reverse ~= nil)
+            if not result or probe.expanded then return false end
+         end
+      end
+   end
+   return true
+end
+
 local equality_binop: {TypeName:{TypeName:TypeName}} = {
    ["number"] = {
       ["number"] = "boolean",
@@ -2707,6 +2729,13 @@ visit_node.cbs = {
             end
 
             local types_op = binop_types[node.op.op]
+            if types_op == relational_binop and (ra is UnionType or rb is UnionType) then
+               if not check_union_order(self, node, ra is UnionType and ra or ua, rb is UnionType and rb or ub) then
+                  return self.errs:invalid_at(node, "cannot use operator '" .. node.op.op .. "' for types %s and %s", ua, ub)
+               end
+               return a_type(node, "boolean", {})
+            end
+
             if self.env.opts.gen_target == "luajit" and types_op == integer_binop and
                (ra is RecordLikeType or rb is RecordLikeType) then
                return self.errs:invalid_at(node, "bit operator metamethods are not available in the LuaJIT 2.1 backport")

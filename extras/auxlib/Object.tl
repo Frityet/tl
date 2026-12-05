@@ -2,6 +2,7 @@
 local interface Object
    --- Name used by a concrete record's `where` clause.
    __name: string
+   __index: self
 end
 
 --- Tag a record with its declared name and use the record as its own `__index`.
@@ -40,16 +41,6 @@ macro Object.object!(declaration: Statement)
    local where = block("macroexp")
    where[B.MACROEXP.EXP] = `self.__name == $tag`
    record_type[B.RECORD.WHERE_CLAUSE] = where
-
-   local fields = record_type[B.RECORD.FIELDS]
-   local template = (```local record ObjectIndex
-      __index: ObjectIndex | nil
-   end```)[1]
-   local template_type = template[B.LOCAL_TYPE.VALUE][B.NEWTYPE.TYPEDECL][B.TYPEDECL.TYPE]
-   local index_field = template_type[B.RECORD.FIELDS][1]
-   index_field[B.RECORD_FIELD.TYPE][1] = clone(interface)
-   table.insert(fields, index_field)
-
    local result = ```
       $name.__name = $tag
       $name.__index = $name
