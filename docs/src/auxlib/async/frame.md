@@ -1,6 +1,6 @@
 # Frame-driven tasks with `auxlib.async.frame`
 
-Use this [async](async.md) adapter when the host supplies a frame delta in
+Use this [async](index.md) adapter when the host supplies a frame delta in
 seconds. Call `loop:tick(scheduler, dt)` from your update function to run
 ready tasks and advance timers.
 

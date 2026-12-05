@@ -18,7 +18,7 @@ describe('macro frontend evaluation', function()
       local source = [[
          local macro counter!()
             counter_value = (counter_value or 0) + 1
-            return parse_expression(tostring(counter_value))
+            return to_block(counter_value)
          end
          local first = counter!()
          local second = counter!()
@@ -52,23 +52,16 @@ describe('macro frontend evaluation', function()
       assert.same('local result = 11', generate(source, 'cache-snapshot.tl'))
    end)
 
-   it('binds reused macro code to the current expression parser', function()
+   it('keeps string extraction and source parsing out of the macro sandbox', function()
       local source = [[
-         local macro expression!()
-            return parse_expression('ignored')
+         local macro check!()
+            assert(string_value == nil)
+            assert(parse_expression == nil)
+            return `true`
          end
-         local result = expression!()
+         local result = check!()
       ]]
-      for i = 1, 3 do
-         local program, errors = reader.read(source, 'cache-parser.tl', 'tl', true, true)
-         assert.same({}, errors)
-         macro_eval.compile_all_and_expand(program, 'cache-parser.tl', 'tl', errors, function()
-            return { kind = 'integer', tk = tostring(i), y = 1, x = 1, yend = 1, xend = 1 }
-         end)
-         assert.same({}, errors)
-         local expressions = program[1][block.BLOCK_INDEXES.LOCAL_DECLARATION.EXPS]
-         assert.same(tostring(i), expressions[1].tk)
-      end
+      assert.same('local result = true', generate(source, 'sandbox-helpers.tl'))
    end)
 
    it('preserves statement order across expanding and empty macros', function()

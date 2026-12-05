@@ -6,25 +6,25 @@ enumeration of possible values.
 
 You describe an enum like this:
 
-````lua
+```lua
 local type Direction = enum
    "north"
    "south"
    "east"
    "west"
 end
-````
+```
 
 or like this:
 
-````lua
+```lua
 local enum Direction
    "north"
    "south"
    "east"
    "west"
 end
-````
+```
 
 Variables and arguments of this type will only accept values from the declared
 list. Enums are freely convertible to strings, but not the other way around.

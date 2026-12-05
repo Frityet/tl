@@ -10,11 +10,11 @@ compile time, even if you're running a different version of Lua). Do note
 however that, just like in Lua, this is annotation for variables, and not values:
 the contents of a value set to a const variable are not constant.
 
-````lua
+```lua
 local xs <const> = {1,2,3}
 xs[1] = 999 -- ok! the array is not frozen
 xs = {} -- Error! can't replace the array in variable xs
-````
+```
 
 ### To-be-closed variables
 
@@ -23,14 +23,14 @@ generation target is Lua 5.4 or greater (see the [compiler options](compiler_opt
 documentation for details on code generation targets). These work just
 [like they do in Lua 5.4+](https://www.lua.org/manual/5.4/manual.html#3.3.8).
 
-````lua
+```lua
 local contents = {}
 for _, name in ipairs(filenames) do
    local f <close> = assert(io.open(name, "r"))
    contents[name] = f:read("*a")
    -- no need to call f:close() because files have a __close metamethod
 end
-````
+```
 
 ### Total variables
 
@@ -51,7 +51,7 @@ of cases in an enum and then to have a map of values that handle each of these
 cases. By declaring that map `<total>` you can be sure that you won't forget to
 add handlers for the new cases as you add new entries to the enum.
 
-````lua
+```lua
 local degrees <total>: {Direction:number} = {
    ["north"] = 0,
    ["west"] = 90,
@@ -63,13 +63,13 @@ local degrees <total>: {Direction:number} = {
 -- such as "northeast" and "southwest", the above declaration of
 -- `degrees` will issue a compile-time error, because the table
 -- above is no longer total!
-````
+```
 
 Another example of types that have a finite set of valid keys are records. By
 marking a record variable as `<total>`, you make it so it becomes mandatory to
 declare all its fields in the given initialization table.
 
-````lua
+```lua
 local record Color
    red: integer
    green: integer
@@ -86,7 +86,7 @@ local teal_color <total>: Color = {
 -- such as `alpha`, the above declaration of `teal_color`
 -- will issue a compile-time error, because the table above
 -- is no longer total!
-````
+```
 
 Note however that the totality check refers only to the presence of explicit
 declarations: it will still accept an assignment to `nil` as a valid
@@ -94,7 +94,7 @@ declaration. The rationale is that an explicit `nil` entry means that the
 programmer did consider that case, and chose to keep it empty. Therefore,
 something like this works:
 
-````lua
+```lua
 local vertical_only <total>: {Direction:MotionCallback} = {
    ["north"] = move_up,
    ["west"] = nil,
@@ -104,8 +104,14 @@ local vertical_only <total>: {Direction:MotionCallback} = {
 
 -- This declaration is fine: the map is still total, as we are
 -- explicitly mentioning which cases are left empty in it.
-````
+```
 
 *(Side note: the name "total" comes from the concept of a "total relation" in
 mathematics, which is a relation where, given a set of "keys" mapping to a set
 of "values", the keys fully cover the domain of their type).*
+
+### Macro decorators
+
+Use `<name!>` after the last name in a local declaration to pass the whole
+declaration to a macro. See
+[Decorators on local variables](macros.md#decorators-on-local-variables).

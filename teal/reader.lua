@@ -15,6 +15,7 @@ local block = require("teal.block")
 
 
 
+
 local macro_eval = require("teal.macro_eval")
 
 
@@ -67,8 +68,15 @@ reader.BLOCK_INDEXES = BLOCK_INDEXES
 
 
 
+
+
+
+
+
+
 local module_macro_cache = {}
 local module_macro_missing = {}
+local module_global_macros_missing = {}
 local module_macro_loading = {}
 local read_program_depth = 0
 
@@ -113,7 +121,7 @@ function reader.node_is_require_call(n)
       n[BLOCK_INDEXES.OP.E2][1].kind == "string" then
 
 
-      return block.string_value(n[BLOCK_INDEXES.OP.E2][1])
+      return lexer.string_contents(n[BLOCK_INDEXES.OP.E2][1].tk)
    end
    return nil
 end
@@ -168,6 +176,8 @@ local function path_block_to_string(node)
    end
    return nil
 end
+
+
 
 
 
@@ -332,15 +342,18 @@ local function verify_end(ps, i, istart, node)
    return fail(ps, i, "syntax error, expected 'end' to close construct started at " .. ps.filename .. ":" .. ps.tokens[istart].y .. ":" .. ps.tokens[istart].x .. ":")
 end
 
-local node_mt = {
-   __tostring = function(n)
-      return n.f .. ":" .. n.y .. ":" .. n.x .. " " .. n.kind
-   end,
-}
+local node_mt = block.metatable
+
+local function mark_source(ps, b, first, last)
+   if b then
+      setmetatable(b, node_mt)
+      if ps.source then block.set_source_range(b, ps.source, first, last) end
+   end
+end
 
 local function new_block(ps, i, kind)
    local token = ps.tokens[i]
-   return setmetatable({
+   local node = setmetatable({
       f = ps.filename,
       y = token.y,
       x = token.x,
@@ -349,6 +362,8 @@ local function new_block(ps, i, kind)
       yend = token.y,
       xend = token.x + #token.tk - 1,
    }, node_mt)
+   if ps.source then block.set_source_range(node, ps.source, token, token) end
+   return node
 end
 
 local new_type = new_block
@@ -409,8 +424,8 @@ local function clone_block_deep(b)
       tk = b.tk,
       yend = b.yend,
       xend = b.xend,
-      qualifier_dots = b.qualifier_dots,
    }
+   block.copy_source_range(b, copy)
    for idx = 1, block.child_limit(b) do
       local child = b[idx]
       if child then copy[idx] = clone_block_deep(child) end
@@ -920,6 +935,7 @@ local function skip(ps, i, skip_fn)
    local err_ps = {
       filename = ps.filename,
       tokens = ps.tokens,
+      source = ps.source,
       token_edits = ps.token_edits,
       errs = {},
       read_lang = ps.read_lang,
@@ -932,6 +948,7 @@ local function skip(ps, i, skip_fn)
       operators_shared = ps.operators_shared,
       macro_scope = ps.macro_scope,
       require_aliases = ps.require_aliases,
+      macro_requires = ps.macro_requires,
       imported_macro_decls = ps.imported_macro_decls,
       imported_macro_keys = ps.imported_macro_keys,
       macro_aliases = ps.macro_aliases,
@@ -989,15 +1006,22 @@ end
 
 local function collect_module_macro_exports(node, errs, filename)
    local exports = {}
+   local globals = {}
    local owners = collect_macro_owner_paths(node)
    local return_path = top_level_return_path(node)
 
    for _, stmt in ipairs(node) do
-      if stmt and
-         stmt.kind == "local_macro" and
-         stmt[BLOCK_INDEXES.LOCAL_MACRO.OWNER] and
+      if stmt.kind == "global_macro" then
+         local name = stmt[BLOCK_INDEXES.GLOBAL_MACRO.NAME]
+         if name then
+            local sig = build_macro_sig(stmt[BLOCK_INDEXES.GLOBAL_MACRO.ARGS], errs, filename, name.tk)
+            sig.operator = operator_spec_from_block(stmt[BLOCK_INDEXES.GLOBAL_MACRO.OPERATOR])
+            local exported = { key = name.tk, sig = sig, decl = stmt }
+            globals[name.tk] = exported
+            table.insert(exports, exported)
+         end
+      elseif stmt.kind == "local_macro" and stmt[BLOCK_INDEXES.LOCAL_MACRO.OWNER] and
          not stmt[BLOCK_INDEXES.LOCAL_MACRO.IMPORT_ALIAS] then
-
          local owner = stmt[BLOCK_INDEXES.LOCAL_MACRO.OWNER]
          local owner_key = path_block_to_string(owner)
          local name = stmt[BLOCK_INDEXES.LOCAL_MACRO.NAME]
@@ -1024,16 +1048,19 @@ local function collect_module_macro_exports(node, errs, filename)
       end
    end
 
-   return exports
+   return { exports = exports, globals = globals }
 end
 
-local function load_module_macro_info(ps, module_name)
+local function load_module_macro_info(ps, module_name, globals_only)
    if module_macro_missing[module_name] then
       return nil
    end
    local cached = module_macro_cache[module_name]
    if cached ~= nil then
       return cached
+   end
+   if globals_only and module_global_macros_missing[module_name] then
+      return nil
    end
 
    if module_macro_loading[module_name] then
@@ -1047,6 +1074,11 @@ local function load_module_macro_info(ps, module_name)
       module_macro_loading[module_name] = nil
       return nil
    end
+   if globals_only and not (code:find("%f[%w_]global%f[^%w_]") and code:find("%f[%w_]macro%f[^%w_]")) then
+      module_global_macros_missing[module_name] = true
+      module_macro_loading[module_name] = nil
+      return nil
+   end
 
    local lang = lang_heuristic(found, code)
    local mod_node, mod_errs = reader.read(code, found, lang, true, true)
@@ -1054,9 +1086,7 @@ local function load_module_macro_info(ps, module_name)
       table.insert(ps.errs, e)
    end
 
-   local info = {
-      exports = collect_module_macro_exports(mod_node, ps.errs, found),
-   }
+   local info = collect_module_macro_exports(mod_node, ps.errs, found)
 
    module_macro_cache[module_name] = info
    module_macro_loading[module_name] = nil
@@ -1118,6 +1148,7 @@ local function import_module_macros(ps, alias, module_name)
          if exp.sig.operator then writable_macro_signatures(ps)[exp.sig.operator.binding] = exp.sig end
 
          local imported_decl = clone_block_deep(exp.decl)
+         imported_decl.kind = "local_macro"
          local parts = split_dotted_path(imported_key)
          local macro_name = parts[#parts]
          parts[#parts] = nil
@@ -1144,7 +1175,35 @@ local function import_module_macros(ps, alias, module_name)
             kind = "identifier",
          }, node_mt)
 
+
+         if module_name:gsub("/", ".") == "auxlib.format" and exp.key == "f" then
+            imported_decl[BLOCK_INDEXES.LOCAL_MACRO.INTERPOLATION] = imported_decl[BLOCK_INDEXES.LOCAL_MACRO.NAME]
+         end
          table.insert(ps.imported_macro_decls, imported_decl)
+      end
+   end
+end
+
+local function import_global_macro(ps, name)
+   for _, needed in ipairs(ps.macro_requires) do
+      local info = load_module_macro_info(ps, needed.module_name, true)
+      local export = info and info.globals[name]
+      if export then
+         local signatures = writable_macro_signatures(ps)
+         signatures[name] = export.sig
+         if export.sig.operator then signatures[export.sig.operator.binding] = export.sig end
+         local key = "@global:" .. name
+         if not ps.imported_macro_keys[key] then
+            ps.imported_macro_keys[key] = true
+            local declaration = clone_block_deep(export.decl)
+            if needed.alias then
+               declaration[BLOCK_INDEXES.GLOBAL_MACRO.IMPORT_ALIAS] = {
+                  kind = "identifier", tk = needed.alias, f = declaration.f, y = declaration.y, x = declaration.x,
+               }
+            end
+            table.insert(ps.imported_macro_decls, declaration)
+         end
+         return export.sig
       end
    end
 end
@@ -1230,6 +1289,7 @@ local function read_table_item(ps, i, n)
          local try_ps = {
             filename = ps.filename,
             tokens = ps.tokens,
+            source = ps.source,
             token_edits = ps.token_edits,
             errs = {},
             read_lang = ps.read_lang,
@@ -1242,6 +1302,7 @@ local function read_table_item(ps, i, n)
             operators_shared = ps.operators_shared,
             macro_scope = ps.macro_scope,
             require_aliases = ps.require_aliases,
+            macro_requires = ps.macro_requires,
             imported_macro_decls = ps.imported_macro_decls,
             imported_macro_keys = ps.imported_macro_keys,
             macro_aliases = ps.macro_aliases,
@@ -1350,10 +1411,12 @@ local function read_bracket_list(ps, i, list, open, close, sep, read_item)
 end
 
 local function read_table_literal(ps, i)
+   local first = ps.tokens[i]
    local node = new_block(ps, i, "literal_table")
    local middle = ps.ternary_middle
    ps.ternary_middle = false
    i, node = read_bracket_list(ps, i, node, "{", "}", "term", read_table_item)
+   mark_source(ps, node, first, ps.tokens[i - 1])
    ps.ternary_middle = middle
    return i, node
 end
@@ -1447,7 +1510,7 @@ local function read_macro_args_with_sig(ps, i, sig, implicit_args)
                local eof_prev = ps2.tokens[math.max(ii, jend - 1)]
                slice[nt] = { x = eof_prev.x, y = eof_prev.y, tk = "$EOF$", kind = "$EOF$" }
                local errs2 = {}
-               local block_ast = reader.read_program(slice, errs2, ps2.filename, ps2.read_lang, true, true)
+               local block_ast = reader.read_program(slice, errs2, ps2.filename, ps2.read_lang, true, true, nil, nil, ps2.source)
                if #errs2 == 0 and block_ast then
                   if can_split_on_comma and
                      block_ast.kind == "statements" and
@@ -1512,7 +1575,7 @@ local function read_macro_args_with_sig(ps, i, sig, implicit_args)
                local eof_prev = ps2.tokens[math.max(ii, j - 1)]
                slice[nt] = { x = eof_prev.x, y = eof_prev.y, tk = "$EOF$", kind = "$EOF$" }
                local errs2 = {}
-               local block_fallback = reader.read_program(slice, errs2, ps2.filename, ps2.read_lang, true, true)
+               local block_fallback = reader.read_program(slice, errs2, ps2.filename, ps2.read_lang, true, true, nil, nil, ps2.source)
                for _, e in ipairs(errs2) do table.insert(ps2.errs, e) end
                best_block = block_fallback
                best_j = j
@@ -1547,6 +1610,7 @@ local function read_macro_args_with_sig(ps, i, sig, implicit_args)
                   table.insert(sblk, best_block[idx])
                end
                end_at(sblk, ps2.tokens[best_j])
+               mark_source(ps2, sblk, ps2.tokens[ii], ps2.tokens[best_j - 1])
                return best_j, sblk, n + 1
             else
                return best_j, best_block, n + 1
@@ -1565,6 +1629,7 @@ local function read_trying_list(ps, i, list, read_item, ret_lookahead)
    local try_ps = {
       filename = ps.filename,
       tokens = ps.tokens,
+      source = ps.source,
       token_edits = ps.token_edits,
       errs = {},
       read_lang = ps.read_lang,
@@ -1577,6 +1642,7 @@ local function read_trying_list(ps, i, list, read_item, ret_lookahead)
       operators_shared = ps.operators_shared,
       macro_scope = ps.macro_scope,
       require_aliases = ps.require_aliases,
+      macro_requires = ps.macro_requires,
       imported_macro_decls = ps.imported_macro_decls,
       imported_macro_keys = ps.imported_macro_keys,
       macro_aliases = ps.macro_aliases,
@@ -1739,12 +1805,11 @@ local function read_simple_type_or_nominal(ps, i)
    end
 
    while ps.tokens[i].tk == "." do
-      typ.qualifier_dots = typ.qualifier_dots or {}
-      table.insert(typ.qualifier_dots, ps.tokens[i])
+      local dot_index = i
       i = i + 1
       if ps.tokens[i].kind == "identifier" then
          local nom = new_block(ps, i, "identifier")
-         nom.tk = ps.tokens[i].tk
+         nom[BLOCK_INDEXES.NOMINAL_TYPE_PART.DOT] = new_block(ps, dot_index, ".")
          table.insert(typ, nom)
          i = i + 1
       elseif ps.allow_macro_vars and ps.tokens[i].tk == "$" then
@@ -1757,11 +1822,10 @@ local function read_simple_type_or_nominal(ps, i)
          end
          local nom = { f = ps.filename, y = dtk.y, x = dtk.x, kind = "macro_var", [BLOCK_INDEXES.MACRO_VAR.NAME] = ident, tk = "$" }
          table.insert(typ, nom)
-         i = i + 0
       else
-         end_at(typ, ps.tokens[i - 1])
+         end_at(typ, ps.tokens[dot_index])
          fail(ps, i, "syntax error, expected identifier")
-         table.insert(typ, new_block(ps, i - 1, "error_block"))
+         table.insert(typ, new_block(ps, dot_index, "error_block"))
          return i, typ
       end
    end
@@ -2041,6 +2105,8 @@ local function find_macro_signature(ps, name)
       if alias then
          ensure_required_alias_macros(ps, alias)
          sig = ps.macro_scope.signatures[name]
+      else
+         sig = import_global_macro(ps, name)
       end
    end
    return sig
@@ -2418,6 +2484,7 @@ do
       end
       if prefix then
          i = i + prefix_width
+         local first = ps.tokens[i]
          local previous_errors = #ps.errs
          i, e1 = P(ps, i)
          if not e1 then
@@ -2426,7 +2493,7 @@ do
             end
             return i
          end
-         i, e1 = E(ps, i, e1, prefix.precedence)
+         i, e1 = E(ps, i, e1, prefix.precedence, first)
          e1 = operator_invocation(ps, t1, prefix, e1)
       elseif precedences[1][t1.tk] ~= nil then
          local op_kind = op_map[1][t1.tk]
@@ -2437,7 +2504,7 @@ do
             fail(ps, prev_i, "expected an expression")
             return i
          end
-         i, e1 = E(ps, i, e1, precedences[1][t1.tk])
+         i, e1 = E(ps, i, e1, precedences[1][t1.tk], ps.tokens[prev_i])
          e1 = { f = ps.filename, y = t1.y, x = t1.x, kind = op_kind, [BLOCK_INDEXES.OP.E1] = e1, tk = t1.tk }
       elseif ps.allow_macro_vars and ps.tokens[i].tk == "$" then
          local dtk = ps.tokens[i]
@@ -2472,6 +2539,7 @@ do
          return i
       end
 
+      mark_source(ps, e1, t1, ps.tokens[i - 1])
       while true do
          if ps.custom_operators then
             local infix = find_operator(ps, i, "infix")
@@ -2479,6 +2547,7 @@ do
             if postfix and postfix.precedence >= 100 and not infix then
                e1 = operator_invocation(ps, ps.tokens[i], postfix, e1)
                i = i + postfix_width
+               mark_source(ps, e1, t1, ps.tokens[i - 1])
             elseif infix or postfix then
                break
             end
@@ -2702,6 +2771,7 @@ do
          if navigation then
             e1[BLOCK_INDEXES.OP.SAFE] = navigation
          end
+         mark_source(ps, e1, t1, ps.tokens[i - 1])
       end
 
       local reference = e1.kind == "op_dot" and e1[BLOCK_INDEXES.OP.E2] or e1
@@ -2713,10 +2783,11 @@ do
 
    read_prefix_expression = function(ps, i)
       local lhs
+      local first = ps.tokens[i]
       i, lhs = P(ps, i)
       local tk = ps.tokens[i].tk
       if lhs and tk ~= "~=" then
-         i, lhs = E(ps, i, lhs, 0)
+         i, lhs = E(ps, i, lhs, 0, first)
       end
       return i, lhs
    end
@@ -2734,7 +2805,7 @@ do
       return precedences[2][tk], is_right_assoc[tk], nil, 1, "infix"
    end
 
-   E = function(ps, i, lhs, min_precedence)
+   E = function(ps, i, lhs, min_precedence, first)
       while true do
          local precedence, right, custom, width, fixity = next_operator(ps, i)
          if not precedence or precedence < min_precedence then break end
@@ -2744,12 +2815,13 @@ do
             lhs = operator_invocation(ps, token, custom, lhs)
          else
             local rhs
+            local rhs_first = ps.tokens[i]
             i, rhs = P(ps, i)
             if not rhs then return fail(ps, i, "expected an expression") end
             while true do
                local next_prec = next_operator(ps, i)
                if not next_prec or next_prec < precedence or (next_prec == precedence and not right) then break end
-               i, rhs = E(ps, i, rhs, next_prec)
+               i, rhs = E(ps, i, rhs, next_prec, rhs_first)
                if not rhs then return fail(ps, i, "expected an expression") end
             end
             if custom then
@@ -2759,6 +2831,7 @@ do
                [BLOCK_INDEXES.OP.E1] = lhs, [BLOCK_INDEXES.OP.E2] = rhs, tk = token.tk, }
             end
          end
+         mark_source(ps, lhs, first, ps.tokens[i - 1])
       end
       return i, lhs
    end
@@ -2768,7 +2841,7 @@ do
       local istart = i
       i, lhs = P(ps, i)
       if lhs then
-         i, lhs = E(ps, i, lhs, 0)
+         i, lhs = E(ps, i, lhs, 0, ps.tokens[istart])
       end
       if lhs and ps.tokens[i].tk == "?" then
          local conditional = new_block(ps, i, "conditional")
@@ -2780,6 +2853,7 @@ do
          i = verify_tk(ps, i, ":")
          i, conditional[3] = read_expression(ps, i)
          lhs = conditional
+         mark_source(ps, lhs, ps.tokens[istart], ps.tokens[i - 1])
       end
       if lhs then
          return i, lhs, 0
@@ -3504,7 +3578,7 @@ read_record_body = function(ps, i, def)
 
             local field_name
             if v.kind == "string" then
-               field_name = block.string_value(v)
+               field_name = lexer.string_contents(v.tk)
             else
                field_name = v.tk
             end
@@ -3905,7 +3979,7 @@ local function read_macro_alias_target(ps, i, node)
       if ps.tokens[i].kind ~= "string" or ps.tokens[i + 1].tk ~= ")" then
          return fail(ps, i, "Use one string literal in a macro import."), node
       end
-      module_name = block.string_value(new_block(ps, i, "string"))
+      module_name = lexer.string_contents(ps.tokens[i].tk)
       i = i + 2
       if ps.tokens[i].tk ~= "." then
          return fail(ps, i, "Select an exported macro after require."), node
@@ -3929,11 +4003,7 @@ local function read_macro_alias_target(ps, i, node)
    if owner and key then
       import_module_macros(ps, owner.tk, module_name)
    end
-   local signature = key and ps.macro_scope.signatures[key]
-   if not signature and key and not owner then
-      local alias = key:match("^([^.]+)%.")
-      if alias then ensure_required_alias_macros(ps, alias); signature = ps.macro_scope.signatures[key] end
-   end
+   local signature = find_macro_signature(ps, key)
    if signature then
       bind_macro_alias(ps, node, signature)
    elseif owner then
@@ -3947,15 +4017,15 @@ local function read_macro_alias_target(ps, i, node)
    return i, node
 end
 
-local function read_local_macro(ps, i)
+local function read_named_macro(ps, i, kind)
    ps.features.needs_macro_pass = true
    local istart = i
-   i = verify_tk(ps, i, "local")
+   i = i + 1
    i = verify_tk(ps, i, "macro")
-   local node = new_block(ps, istart, "local_macro")
+   local node = new_block(ps, istart, kind)
    i, node[BLOCK_INDEXES.LOCAL_MACRO.NAME] = read_macro_name(ps, i)
    i = verify_tk(ps, i, "!")
-   if ps.tokens[i].tk == "=" then
+   if kind == "local_macro" and ps.tokens[i].tk == "=" then
       return read_macro_alias_target(ps, i, node)
    end
 
@@ -4031,15 +4101,7 @@ local function resolve_macro_aliases(ps)
          local name = node[BLOCK_INDEXES.LOCAL_MACRO.NAME]
          local target = node[BLOCK_INDEXES.LOCAL_MACRO.TARGET]
          local target_key = path_block_to_string(target)
-         local sig = target_key and ps.macro_scope.signatures[target_key]
-
-         if not sig and target_key then
-            local require_alias = target_key:match("^([^.]+)%.")
-            if require_alias then
-               ensure_required_alias_macros(ps, require_alias)
-               sig = ps.macro_scope.signatures[target_key]
-            end
-         end
+         local sig = find_macro_signature(ps, target_key)
 
          if name and sig then
             if not ps.macro_scope.signatures[name.tk] or not node[BLOCK_INDEXES.LOCAL_MACRO.OPERATOR] then bind_macro_alias(ps, node, sig) end
@@ -4076,7 +4138,7 @@ local function read_local(ps, i)
    elseif ntk == "type" and (ps.tokens[i + 2].kind == "identifier" or (ps.allow_macro_vars and ps.tokens[i + 2].tk == "$")) then
       return read_type_declaration(ps, i + 2, "local_type", i)
    elseif ntk == "macro" and (ps.tokens[i + 2].kind == "identifier" or ps.tokens[i + 2].tk == "(") then
-      return read_local_macro(ps, i)
+      return read_named_macro(ps, i, "local_macro")
    elseif ntk == "macroexp" and ps.tokens[i + 2].kind == "identifier" then
       return read_local_macroexp(ps, i)
    elseif type_body_kinds[ntk] and (ps.tokens[i + 2].kind == "identifier" or (ps.allow_macro_vars and ps.tokens[i + 2].tk == "$")) then
@@ -4242,6 +4304,7 @@ needs_local_or_global = {
 }
 
 read_statements = function(ps, i, toplevel)
+   local first = ps.tokens[i]
    local outer_operators = ps.custom_operators
    local outer_macro_scope = ps.macro_scope
    if not toplevel then
@@ -4263,6 +4326,7 @@ read_statements = function(ps, i, toplevel)
          break
       end
       local tk = ps.tokens[i].tk
+      local statement_start = ps.tokens[i]
       local comment_i = i
       append_comment_blocks(ps, comment_i, node)
 
@@ -4270,7 +4334,13 @@ read_statements = function(ps, i, toplevel)
          break
       end
 
-      if tk == "macro" then
+      if tk == "global" and ps.tokens[i + 1].tk == "macro" and
+         (ps.tokens[i + 2].kind == "identifier" or ps.tokens[i + 2].tk == "(") then
+         if not toplevel then
+            fail(ps, i, "global macro declarations are only allowed at top level")
+         end
+         i, item = read_named_macro(ps, i, "global_macro")
+      elseif tk == "macro" then
          if not toplevel then
             i = fail(ps, i, "attached macro declarations are only allowed at top level")
             item = nil
@@ -4292,12 +4362,17 @@ read_statements = function(ps, i, toplevel)
       end
 
       if item then
+         mark_source(ps, item, statement_start, ps.tokens[i - 1])
          table.insert(node, item)
          if toplevel and (item.kind == "local_declaration" or item.kind == "local_type" or item.kind == "macro_invocation") then
             local alias, module_name = local_require_alias(item)
             if alias and module_name then
                ps.require_aliases[alias] = module_name
+               table.insert(ps.macro_requires, { module_name = module_name, alias = alias })
             end
+         elseif toplevel and item.kind == "op_funcall" then
+            local module_name = reader.node_is_require_call(item)
+            if module_name then table.insert(ps.macro_requires, { module_name = module_name }) end
          end
       elseif i > 1 then
 
@@ -4309,6 +4384,7 @@ read_statements = function(ps, i, toplevel)
    end
 
    end_at(node, ps.tokens[i])
+   mark_source(ps, node, first, ps.tokens[i - 1])
    ps.custom_operators = outer_operators
    ps.local_operators = outer_local_operators
    ps.operators_shared = outer_operators_shared
@@ -4316,10 +4392,20 @@ read_statements = function(ps, i, toplevel)
    return i, node
 end
 
-function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote)
+local function has_macro_tokens(text, tokens)
+   if text:find("!", 1, true) then
+      for _, token in ipairs(tokens) do
+         if token.tk == "!" then return true end
+      end
+   end
+   return false
+end
+
+function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote, source, for_ast)
    if read_program_depth == 0 then
       module_macro_cache = {}
       module_macro_missing = {}
+      module_global_macros_missing = {}
       module_macro_loading = {}
       operator_tries = setmetatable({}, { __mode = "k" })
    end
@@ -4340,8 +4426,14 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
          postfix = operator_context.postfix or {},
       }
    end
+   local text = lexer.sources[tokens]
+   if not source and text and (not for_ast or has_macro_tokens(text, tokens)) then
+
+      source = block.new_source(text)
+   end
    local ps = {
       tokens = tokens,
+      source = source,
       errs = errs,
       filename = filename,
       read_lang = read_lang,
@@ -4350,8 +4442,9 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
       in_macro_quote = in_macro_quote or false,
       features = {},
       custom_operators = operator_context,
-      macro_scope = { signatures = {} },
+      macro_scope = { signatures = { code = { kinds = { "either" }, vararg = "" } } },
       require_aliases = {},
+      macro_requires = {},
       imported_macro_decls = {},
       imported_macro_keys = {},
       macro_aliases = {},
@@ -4385,10 +4478,6 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
    end
    resolve_macro_aliases(ps)
 
-   for _, decl in ipairs(ps.imported_macro_decls) do
-      table.insert(node, decl)
-   end
-
    validate_attached_macro_owners(node, errs, filename)
 
    local seen = setmetatable({}, { __mode = "k" })
@@ -4408,14 +4497,7 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
                msg = "method-style macro invocation is not supported; use owner.macro!()",
             })
          elseif name then
-            local sig = ps.macro_scope.signatures[name]
-            if not sig then
-               local alias = name:match("^([^.]+)%.")
-               if alias then
-                  ensure_required_alias_macros(ps, alias)
-                  sig = ps.macro_scope.signatures[name]
-               end
-            end
+            local sig = find_macro_signature(ps, name)
             if sig then
                local provided = args and #args or 0
                local required = #sig.kinds
@@ -4436,22 +4518,20 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
    end
 
    if ps.features.needs_macro_pass then check_macro_arity(node) end
+   for _, decl in ipairs(ps.imported_macro_decls) do
+      if decl.kind == "global_macro" then
+         table.insert(node, 1, decl)
+      else
+         table.insert(node, decl)
+      end
+   end
 
    local lang = read_lang or "tl"
+   local warnings
 
 
    if ps.features.needs_macro_pass and not skip_macro_expand and #errs == 0 then
-      local function parse_expression(source)
-         local program, parse_errors = reader.read("return " .. source, filename, lang, false, true)
-         if #parse_errors > 0 then error("invalid expression: " .. parse_errors[1].msg, 0) end
-         if #program ~= 1 or program[1].kind ~= "return" then
-            error("expected a single expression", 0)
-         end
-         local expressions = program[1][BLOCK_INDEXES.RETURN.EXPS]
-         if not expressions or #expressions ~= 1 then error("expected a single expression", 0) end
-         return expressions[1]
-      end
-      node = macro_eval.compile_all_and_expand(node, filename, lang, errs, parse_expression)
+      node, warnings = macro_eval.compile_all_and_expand(node, filename, lang, errs)
    elseif ps.features.needs_macro_pass and not skip_macro_expand then
 
 
@@ -4461,7 +4541,7 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
       local function recover_macro_declarations(b)
          if recovered[b] then return end
          recovered[b] = true
-         if b.kind == "local_macro" then
+         if block.is_macro_declaration(b.kind) then
             for j = 1, block.child_limit(b) do b[j] = nil end
             b.kind = "error_block"
          else
@@ -4531,15 +4611,15 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
 
    errors.clear_redundant_errors(errs)
    read_program_depth = read_program_depth - 1
-   return node
+   return node, warnings
 end
 
-function reader.read(input, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote)
+function reader.read(input, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote, for_ast)
    filename = filename or "input"
    read_lang = read_lang or lang_heuristic(filename, input)
    local tokens, errs = lexer.lex(input, filename)
-   local node = reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote)
-   return node, errs
+   local node, warnings = reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote, nil, for_ast)
+   return node, errs, warnings
 end
 
 return reader

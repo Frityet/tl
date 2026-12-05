@@ -38,7 +38,4 @@ Use `const<T>` to qualify a C type. `bindings.string(pointer, length?)`
 copies readable bytes from a character buffer into a Lua string. Omit the
 length to read through the first NUL byte.
 
-The generated code calls `bindings.bind(namespace, definition, names)`.
-It tries the listed libraries, registers the C declarations, and attaches
-symbol lookup to the namespace. The library must export the names declared
-by the record.
+The library must export the names declared by the record.

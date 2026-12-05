@@ -102,6 +102,40 @@ describe('macro parameter kinds', function()
       assert.same({4, 4, 8, 4}, {a, value, b, count})
    end)
 
+   it('passes the whole local declaration to a decorator on the last variable', function()
+      assert.same({3, 4, 1}, {run([=[
+         local count = 0
+         local macro var!(declaration: Statement)
+            assert(#declaration == 1)
+            local vars = declaration[1][BLOCK_INDEXES.LOCAL_DECLARATION.VARS]
+            assert(#vars == 2 and vars[1].tk == "a" and vars[2].tk == "b")
+            return ```
+               $declaration
+               count = count + 1
+            ```
+         end
+         local a, b<var!>: integer, integer = 3, 4
+         return a, b, count
+      ]=])})
+   end)
+
+   it('keeps multiple return values in a decorated local declaration', function()
+      assert.same({3, 4}, {run([=[
+         local macro keep!(declaration: Statement) return declaration end
+         local function pair(): integer, integer return 3, 4 end
+         local a, b<keep!> = pair()
+         return a, b
+      ]=])})
+   end)
+
+   it('rejects a decorator before the last local variable', function()
+      local _, errors = tl.parse([=[
+         local macro keep!(declaration: Statement) return declaration end
+         local a<keep!>, b = 3, 4
+      ]=])
+      assert.is_true(#errors > 0)
+   end)
+
    it('decorates generic records, enums, and local type aliases after the name', function()
       assert.same({7, 'ok', 8, 9, 'record enum inner outer '}, {run([=[
          local trace = ""

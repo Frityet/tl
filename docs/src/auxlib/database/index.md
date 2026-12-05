@@ -2,7 +2,7 @@
 
 `database.connect(provider)` wraps an open database provider in a
 `Connection`. The provider defines the SQL dialect and placeholder syntax.
-Use [the SQLite adapter](database_sqlite.md) for an example with a real
+Use [the SQLite adapter](sqlite.md) for an example with a real
 connection.
 
 Bind values through the `params` argument. `database.Params` is an array of

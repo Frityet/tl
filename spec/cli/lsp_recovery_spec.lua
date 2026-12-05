@@ -5,6 +5,39 @@ describe('LSP parser recovery', function()
    setup(util.chdir_setup)
    teardown(util.chdir_teardown)
 
+   for _, mode in ipairs({'push', 'pull'}) do
+      it('reports macro warnings with ' .. mode .. ' diagnostics', function()
+         local document = lsp.document(finally, [[global macro deprecated!()
+   warn("use the replacement")
+   return `1`
+end
+print(deprecated!())]])
+         local params = mode == 'pull' and {capabilities = {textDocument = {diagnostic = {}}}} or {}
+         local responses, notifications = lsp.exchange(finally, {
+            {jsonrpc = '2.0', id = 1, method = 'initialize', params = params},
+            {jsonrpc = '2.0', method = 'textDocument/didOpen', params = {textDocument = document}},
+            {jsonrpc = '2.0', id = 2, method = 'textDocument/diagnostic',
+               params = {textDocument = {uri = document.uri}}},
+            {jsonrpc = '2.0', id = 3, method = 'shutdown', params = {}},
+            {jsonrpc = '2.0', method = 'exit', params = {}},
+         })
+         local items = responses[2].items
+         if mode == 'push' then
+            for _, message in ipairs(notifications) do
+               if message.method == 'textDocument/publishDiagnostics' and message.params.uri == document.uri then
+                  items = message.params.diagnostics
+                  break
+               end
+            end
+         end
+         assert.same({
+            code = 'macro', message = 'use the replacement', severity = 2, source = 'tl',
+            range = {start = {line = 4, character = 6}, ['end'] = {line = 4, character = 16}},
+         }, items[1])
+         assert.equals(1, #items)
+      end)
+   end
+
    it('places hints only on matching source identifiers', function()
       local document = lsp.document(finally, [=[
 local inferred = 42

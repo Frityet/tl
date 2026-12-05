@@ -42,12 +42,30 @@ local record lexer
    end
 
    lex: function(input: string, filename: string): {Token}, {Error}
+   string_contents: function(string): string
+   sources: {{Token}: string}
    get_token_at: function(tks: {Token}, y: integer, x: integer): string
 end
 
 local type Token = lexer.Token
 local type TokenKind = lexer.TokenKind
 local type Comment = lexer.Comment
+
+lexer.sources = setmetatable({}, { __mode = "k" })
+
+function lexer.string_contents(tk: string): string
+   if not tk then return nil end
+   local first = tk:sub(1, 1)
+   if first == '"' or first == "'" then
+      return tk:sub(2, -2)
+   end
+   local opening = tk:match("^%[=*%[")
+   if opening then
+      local start = #opening + 1
+      return tk:sub(start, -start)
+   end
+   return tk
+end
 
 do
    local enum LexState
@@ -904,6 +922,7 @@ do
       end
       table.insert(tokens, { x = x + 1, y = y, tk = "$EOF$", kind = "$EOF$", comments = comments })
 
+      lexer.sources[tokens] = input
       return tokens, errs
    end
 end

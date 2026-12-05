@@ -16,10 +16,11 @@ function input.check(env, filename, code)
       return env.loaded[filename]
    end
 
-   local program, syntax_errors = parser.parse(code, filename)
+   local ast, syntax_errors = parser.parse(code, filename)
+   local program = ast
 
    if (not env.keep_going) and #syntax_errors > 0 then
-      return environment.register_failed(env, filename, syntax_errors)
+      return environment.register_failed(env, filename, syntax_errors, program.macro_warnings)
    end
 
    return check.check(program, env, filename, syntax_errors)

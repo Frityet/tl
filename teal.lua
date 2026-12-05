@@ -8,6 +8,7 @@ tldebug.stop_tracing(true, true)
 
 
 local reader = require("teal.block")
+local string_contents = require("teal.lexer").string_contents
 local BLOCK_INDEXES = reader.BLOCK_INDEXES
 
 
@@ -115,6 +116,7 @@ local lexer = require("teal.lexer")
 local parse_type
 local parse_type_list
 local parse_typeargs_if_any
+
 
 
 
@@ -598,6 +600,7 @@ local comment_node_kinds = {
    ["global_type"] = true,
    ["local_macroexp"] = true,
    ["local_macro"] = true,
+   ["global_macro"] = true,
 }
 
 local function comment_block_to_comment(cb)
@@ -772,12 +775,12 @@ local function emit_quote(state, b, out)
    if b.kind == "macro_invocation" then
       fail(state, b, "macro invocations cannot appear inside macro quotes")
       out[#out + 1] = "{}"
-      return
+      return false
    elseif b.kind == "macro_var" then
       local name_block = b[BLOCK_INDEXES.MACRO_VAR.NAME]
       local name = name_block and name_block.tk or ""
       out[#out + 1] = "clone(" .. name .. "," .. quote_string(name) .. ")"
-      return
+      return true
    end
 
    out[#out + 1] = "{kind=" .. quote_string(b.kind)
@@ -801,11 +804,13 @@ local function emit_quote(state, b, out)
       end
    end
    table.sort(keys)
+   local has_splice = false
    for _, key in ipairs(keys) do
       out[#out + 1] = ",[" .. tostring(key) .. "]="
-      emit_quote(state, b[key], out)
+      if emit_quote(state, b[key], out) then has_splice = true end
    end
    out[#out + 1] = "}"
+   return has_splice
 end
 
 parse_expression = function(state, block)
@@ -895,7 +900,7 @@ parse_expression = function(state, block)
       node.e2 = parse_expression(state, block[2]) or new_node(state, block, "error_node")
       node.e3 = parse_expression(state, block[3]) or new_node(state, block, "error_node")
    elseif kind == "string" then
-      node.conststr = reader.string_value(block)
+      node.conststr = string_contents(block.tk)
       node.is_longstring = reader.is_long_string(block)
    elseif kind == "number" or kind == "integer" then
       node.kind = kind
@@ -980,8 +985,13 @@ parse_expression = function(state, block)
       end
       local inner = block[BLOCK_INDEXES.MACRO_QUOTE.BLOCK]
       if state.compact_macro_quotes then
-         local out = {}
-         emit_quote(state, inner, out)
+         local out = { "__teal_block(" }
+         local has_splice = emit_quote(state, inner, out)
+         local source = not has_splice and reader.source_text(inner)
+         if source then
+            out[#out + 1] = "," .. quote_string(source)
+         end
+         out[#out + 1] = ")"
          local quote = new_node(state, block, "macro_quote")
          quote.macro_quote_code = table.concat(out)
          return quote
@@ -1042,7 +1052,7 @@ local function parse_newtype(state, block)
                elseif value_block and value_block.tk then
                   local value_str = value_block.tk
                   if value_block.kind == "string" then
-                     value_str = reader.string_value(value_block) or value_str
+                     value_str = string_contents(value_str)
                   elseif value_str:match('^".*"$') or value_str:match("^'.*'$") then
                      value_str = value_str:sub(2, -2)
                   end
@@ -1420,6 +1430,8 @@ parse_fns.local_macro = function(state, block)
    return fn
 end
 
+parse_fns.global_macro = parse_fns.local_macro
+
 function block_to_constructor(state, block)
    if not block then return nil end
 
@@ -1770,13 +1782,8 @@ parse_block = function(state, block)
    end
 end
 
-local function parse_root(input, filename, parse_lang, compact_macro_quotes)
-   filename = filename or "input"
-   if not input then
-      return nil, { { filename = filename, y = 1, x = 1, msg = "input is nil" } }, {}
-   end
-
-   local state = {
+local function new_parse_state(input, filename, parse_lang, compact_macro_quotes)
+   return {
       block = input,
       errs = {},
       filename = filename,
@@ -1785,9 +1792,26 @@ local function parse_root(input, filename, parse_lang, compact_macro_quotes)
       parse_lang = parse_lang or "tl",
       in_local_macro = false,
       in_macro_quote = false,
-      compact_macro_quotes = compact_macro_quotes,
+      compact_macro_quotes = compact_macro_quotes or false,
    }
+end
 
+function ast.lower_block(input)
+   local state = new_parse_state(input, input.f or "@macro")
+   local node = parse_block(state, input)
+   if #state.errs > 0 then
+      error(state.errs[1].msg, 0)
+   end
+   return node
+end
+
+local function parse_root(input, filename, parse_lang, compact_macro_quotes)
+   filename = filename or "input"
+   if not input then
+      return nil, { { filename = filename, y = 1, x = 1, msg = "input is nil" } }, {}
+   end
+
+   local state = new_parse_state(input, filename, parse_lang, compact_macro_quotes)
    local nodes = parse_statements(state, input, true)
 
    errors.clear_redundant_errors(state.errs)
@@ -2076,7 +2100,7 @@ parse_record_like_type = function(state, block, typename)
             local comments = extract_attached_comments(pending_field_comments, name_node or fld)
             local field_name
             if name_node and name_node.kind == "string" then
-               field_name = reader.string_value(name_node) or name_node.tk or ""
+               field_name = string_contents(name_node.tk) or ""
             else
                field_name = name_node and name_node.tk or ""
             end
@@ -2131,7 +2155,8 @@ parse_simple_type_or_nominal = function(state, block)
    local tk = block.tk
    local st = simple_types[tk]
    local rest = block[BLOCK_INDEXES.NOMINAL_TYPE.NAME + 1]
-   if st and not (block.qualifier_dots or (rest and rest.kind == "identifier")) then
+   local qualified = rest and (rest.kind == "identifier" or (rest.kind == "error_block" and rest.tk == "."))
+   if st and not qualified then
       return new_type(state, block, tk)
    elseif tk == "table" and block.kind ~= "nominal_type" then
       local typ = new_type(state, block, "map")
@@ -2148,7 +2173,6 @@ parse_simple_type_or_nominal = function(state, block)
 
       local typ = new_nominal(state, block)
       typ.names = {}
-      typ.qualifier_dots = block.qualifier_dots
       local current_block_idx = 1
 
       if block[current_block_idx] and block[current_block_idx].kind == "identifier" then
@@ -2170,13 +2194,26 @@ parse_simple_type_or_nominal = function(state, block)
       end
 
 
-      while block[current_block_idx] and block[current_block_idx].kind == "identifier" do
-         table.insert(typ.names, block[current_block_idx].tk)
+
+      local suffix = block[current_block_idx]
+      while suffix do
+         local dot
+         if suffix.kind == "identifier" then
+            dot = suffix[BLOCK_INDEXES.NOMINAL_TYPE_PART.DOT]
+         elseif suffix.kind == "error_block" and suffix.tk == "." then
+            dot = suffix
+         end
+         if dot then
+            typ.qualifier_dots = typ.qualifier_dots or {}
+            typ.qualifier_dots[#typ.names] = { f = dot.f, y = dot.y, x = dot.x }
+         end
+         if suffix.kind ~= "identifier" then break end
+         table.insert(typ.names, suffix.tk)
          current_block_idx = current_block_idx + 1
+         suffix = block[current_block_idx]
       end
 
 
-      local suffix = block[current_block_idx]
       if suffix and suffix.kind == "type_list" then
          typ.typevals = {}
          for _, tv_block in ipairs(suffix) do
@@ -2257,7 +2294,7 @@ parse_base_type = function(state, block)
       return u
    elseif block.kind == "string" then
       local decl = new_type(state, block, "string")
-      decl.literal = reader.string_value(block)
+      decl.literal = string_contents(block.tk)
       end_at(decl, block)
       return decl
    elseif block.kind == "number" then
@@ -2438,12 +2475,21 @@ end
 
 -- module teal.block from teal/block.lua
 package.preload["teal.block"] = function(...)
-local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 then local p, m = pcall(require, 'compat53.module'); if p then _tl_compat = m end end; local math = _tl_compat and _tl_compat.math or math; local pairs = _tl_compat and _tl_compat.pairs or pairs; local string = _tl_compat and _tl_compat.string or string
+local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 then local p, m = pcall(require, 'compat53.module'); if p then _tl_compat = m end end; local assert = _tl_compat and _tl_compat.assert or assert; local ipairs = _tl_compat and _tl_compat.ipairs or ipairs; local math = _tl_compat and _tl_compat.math or math; local pairs = _tl_compat and _tl_compat.pairs or pairs; local string = _tl_compat and _tl_compat.string or string; local table = _tl_compat and _tl_compat.table or table; local type = type
 local errors = require("teal.errors")
 
 
 
-local block = { Block = {} }
+local block = { Block = {}, Source = {} }
+
+
+
+
+
+
+
+
+
 
 
 
@@ -2671,6 +2717,7 @@ local BLOCK_INDEXES = {
       IMPORT_ALIAS = 7,
       TARGET = 8,
       OPERATOR = 9,
+      INTERPOLATION = 10,
    },
    LOCAL_MACROEXP = {
       NAME = 1,
@@ -2797,6 +2844,9 @@ local BLOCK_INDEXES = {
    NOMINAL_TYPE = {
       NAME = 1,
    },
+   NOMINAL_TYPE_PART = {
+      DOT = 1,
+   },
    TYPEOF_TYPE = {
       EXP = 1,
    },
@@ -2849,6 +2899,7 @@ local BLOCK_KINDS = {
    ["identifier"] = true,
    ["cast"] = true,
    ["..."] = true,
+   ["."] = true,
    [":"] = true,
    [";"] = true,
    ["comment"] = true,
@@ -2857,6 +2908,7 @@ local BLOCK_KINDS = {
    ["macroexp"] = true,
    ["local_macroexp"] = true,
    ["local_macro"] = true,
+   ["global_macro"] = true,
    ["macro_quote"] = true,
    ["macro_var"] = true,
    ["macro_invocation"] = true,
@@ -2928,6 +2980,7 @@ local BLOCK_KINDS = {
    ["question"] = true,
 }
 
+BLOCK_INDEXES.GLOBAL_MACRO = BLOCK_INDEXES.LOCAL_MACRO
 block.BLOCK_INDEXES = BLOCK_INDEXES
 block.BLOCK_KINDS = BLOCK_KINDS
 
@@ -2973,22 +3026,169 @@ function block.is_long_string(b)
    return b.kind == "string" and b.tk and b.tk:match("^%[=*%[") ~= nil
 end
 
-function block.string_value(b)
-   if not b or b.kind ~= "string" or not b.tk then
-      return nil
-   end
-   local text = b.tk
-   local first = text:sub(1, 1)
-   if first == '"' or first == "'" then
-      return text:sub(2, -2)
-   end
-   local opening = text:match("^%[=*%[")
-   if opening then
-      local start = #opening + 1
-      return text:sub(start, -start)
-   end
-   return text
+
+
+
+
+function block.is_macro_declaration(kind)
+   return kind == "local_macro" or kind == "global_macro"
 end
+
+function block.is_statement(kind)
+   return kind == "statements" or kind == "op_funcall" or kind == "typeof_expression" or
+   kind == "assignment" or kind == "local_declaration" or kind == "global_declaration" or
+   kind == "return" or kind == "if" or kind == "while" or kind == "fornum" or kind == "forin" or
+   kind == "do" or kind == "repeat" or kind == "local_function" or kind == "global_function" or
+   kind == "record_function" or kind == "newtype" or kind == "pragma" or
+   kind == "local_type" or kind == "global_type" or kind == "goto" or kind == "label" or
+   kind == "break" or kind == "continue" or kind == ";" or kind == "comment" or kind == "hashbang" or
+   kind == "local_macroexp" or block.is_macro_declaration(kind)
+end
+
+
+
+
+
+
+
+local source_ranges = setmetatable({}, { __mode = "k" })
+
+function block.new_source(input)
+   local lines = { 1 }
+   for offset in input:gmatch("\n()") do
+      lines[#lines + 1] = offset
+   end
+   return { text = input, lines = lines }
+end
+
+function block.set_source_range(b, source, first, last)
+   local start_line = source and first and source.lines[first.y]
+   local end_line = source and last and source.lines[last.y]
+   if start_line and end_line then
+      source_ranges[b] = {
+         source = source,
+         first = start_line + math.max(first.x, 1) - 1,
+         last = end_line + math.max(last.x, 1) + #last.tk - 2,
+      }
+   end
+end
+
+function block.copy_source_range(from, to)
+   source_ranges[to] = source_ranges[from]
+end
+
+function block.source_text(b)
+   local range = source_ranges[b]
+   if range then
+      return range.source.text:sub(range.first, range.last)
+   end
+end
+
+function block.set_source_text(b, text)
+   source_ranges[b] = text and { source = { text = text }, first = 1, last = #text } or nil
+end
+
+
+local load_module = require
+
+
+
+
+local methods = {}
+
+methods.as_code = function(b)
+   local source = block.source_text(b)
+   if source then return source end
+   if b.kind == "comment" or b.kind == "hashbang" or b.kind == ";" or b.kind == "." then return b.tk end
+   if b.kind == "statements" then
+      local lines = {}
+      for _, child in ipairs(b) do
+         lines[#lines + 1] = methods.as_code(child)
+      end
+      return table.concat(lines, "\n")
+   end
+   local ast = load_module("teal.ast")
+   local generator = load_module("teal.gen.lua_generator")
+   return generator.generate(ast.lower_block(b), "5.4", {
+      preserve_indent = true,
+      preserve_hashbang = true,
+   })
+end
+
+local block_mt
+
+local function table_block(b, seen)
+   assert(not seen[b], "cannot convert a cyclic block to a table block")
+   seen[b] = true
+   local function at(kind, tk)
+      return setmetatable({ kind = kind, tk = tk, f = b.f, y = b.y, x = b.x, yend = b.yend, xend = b.xend }, block_mt)
+   end
+   local tbl = at("literal_table", "{")
+   local function add_field(key, value)
+      local item = at("literal_table_item", "[")
+      item[BLOCK_INDEXES.LITERAL_TABLE_ITEM.KEY] = key
+      item[BLOCK_INDEXES.LITERAL_TABLE_ITEM.VALUE] = value
+      tbl[#tbl + 1] = item
+   end
+   local function add_metadata(key, value)
+      if value ~= nil then
+         local key_block = at("string", string.format("%q", key))
+         if type(value) == "string" then
+            add_field(key_block, at("string", (string.format("%q", value):gsub("\\\n", "\\n"))))
+         else
+            add_field(key_block, at("integer", tostring(value)))
+         end
+      end
+   end
+   add_metadata("kind", b.kind)
+   add_metadata("tk", b.tk)
+   add_metadata("f", b.f)
+   add_metadata("y", b.y)
+   add_metadata("x", b.x)
+   add_metadata("yend", b.yend)
+   add_metadata("xend", b.xend)
+
+   local indexes = {}
+   for index in pairs(b) do
+      if math.type(index) == "integer" then indexes[#indexes + 1] = index end
+   end
+   table.sort(indexes)
+   for _, index in ipairs(indexes) do
+      add_field(at("integer", tostring(index)), table_block(b[index], seen))
+   end
+   seen[b] = nil
+   return tbl
+end
+
+methods.as_table_block = function(b)
+   return table_block(b, {})
+end
+
+block_mt = {
+   __index = methods,
+   __tostring = function(b)
+      return (b.f or "@macro") .. ":" .. (b.y or 1) .. ":" .. (b.x or 1) .. " " .. b.kind
+   end,
+   __concat = function(left, right)
+      assert(left.kind ~= nil and right.kind ~= nil and block.is_statement(left.kind) and block.is_statement(right.kind),
+      "only statement blocks can be concatenated")
+      local result = setmetatable({
+         kind = "statements", tk = "", f = left.f, y = left.y, x = left.x, yend = right.yend, xend = right.xend,
+      }, block_mt)
+      local function append(b)
+         if b.kind == "statements" then
+            for _, child in ipairs(b) do result[#result + 1] = child end
+         else
+            result[#result + 1] = b
+         end
+      end
+      append(left)
+      append(right)
+      return result
+   end,
+}
+
+block.metatable = block_mt
 
 return block
 
@@ -2996,7 +3196,7 @@ end
 
 -- module teal.check.check from teal/check/check.lua
 package.preload["teal.check.check"] = function(...)
-local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 then local p, m = pcall(require, 'compat53.module'); if p then _tl_compat = m end end; local assert = _tl_compat and _tl_compat.assert or assert; local ipairs = _tl_compat and _tl_compat.ipairs or ipairs; local string = _tl_compat and _tl_compat.string or string
+local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 then local p, m = pcall(require, 'compat53.module'); if p then _tl_compat = m end end; local assert = _tl_compat and _tl_compat.assert or assert; local ipairs = _tl_compat and _tl_compat.ipairs or ipairs; local string = _tl_compat and _tl_compat.string or string; local table = _tl_compat and _tl_compat.table or table
 local context = require("teal.check.context")
 local Context = context.Context
 
@@ -3129,6 +3329,11 @@ function check.check(ast, env, filename, syntax_errors)
 
    local self = Context.new(env, filename)
    self.has_syntax_errors = syntax_errors and #syntax_errors > 0
+   if ast.macro_warnings then
+      for _, warning in ipairs(ast.macro_warnings) do
+         table.insert(self.errs.warnings, warning)
+      end
+   end
 
    local visit_node, visit_type = patch_visitors(visit_node, extension_type_after)
    if env.opts.run_internal_compiler_checks then
@@ -14766,12 +14971,13 @@ function environment.register(env, filename, result)
    table.insert(env.loaded_order, filename)
 end
 
-function environment.register_failed(env, filename, syntax_errors)
+function environment.register_failed(env, filename, syntax_errors, warnings)
    local result = {
       filename = filename,
       type = a_type({ f = filename, y = 1, x = 1 }, "boolean", {}),
       type_errors = {},
       syntax_errors = syntax_errors,
+      warnings = warnings,
       dependencies = {},
       env = env,
    }
@@ -14788,6 +14994,7 @@ end
 package.preload["teal.errors"] = function(...)
 local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 then local p, m = pcall(require, 'compat53.module'); if p then _tl_compat = m end end; local assert = _tl_compat and _tl_compat.assert or assert; local ipairs = _tl_compat and _tl_compat.ipairs or ipairs; local table = _tl_compat and _tl_compat.table or table
 local errors = { Error = {}, ErrorContext = {} }
+
 
 
 
@@ -14894,6 +15101,7 @@ local wk = {
    ["debug"] = true,
    ["unread"] = true,
    ["inheritance"] = true,
+   ["macro"] = true,
 }
 errors.warning_kinds = wk
 
@@ -17566,7 +17774,7 @@ function Input:check(module_name)
       return nil, {
          syntax_errors = parse_error,
          type_errors = {},
-         warnings = {},
+         warnings = (parse_tree.ast).macro_warnings or {},
       }
    end
 
@@ -17595,7 +17803,7 @@ function TokenList:parse()
    local ast, required_modules = parser.parse_program(self.tokens, errs, self.filename)
 
    if #errs > 0 and not self.env.keep_going then
-      environment.register_failed(self.env, self.filename, errs)
+      environment.register_failed(self.env, self.filename, errs, (ast).macro_warnings)
    end
 
    return setmetatable({
@@ -17721,16 +17929,297 @@ function input.check(env, filename, code)
       return env.loaded[filename]
    end
 
-   local program, syntax_errors = parser.parse(code, filename)
+   local ast, syntax_errors = parser.parse(code, filename)
+   local program = ast
 
    if (not env.keep_going) and #syntax_errors > 0 then
-      return environment.register_failed(env, filename, syntax_errors)
+      return environment.register_failed(env, filename, syntax_errors, program.macro_warnings)
    end
 
    return check.check(program, env, filename, syntax_errors)
 end
 
 return input
+
+end
+
+-- module teal.interpolation from teal/interpolation.lua
+package.preload["teal.interpolation"] = function(...)
+local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 then local p, m = pcall(require, 'compat53.module'); if p then _tl_compat = m end end; local assert = _tl_compat and _tl_compat.assert or assert; local ipairs = _tl_compat and _tl_compat.ipairs or ipairs; local math = _tl_compat and _tl_compat.math or math; local pcall = _tl_compat and _tl_compat.pcall or pcall; local string = _tl_compat and _tl_compat.string or string; local table = _tl_compat and _tl_compat.table or table
+local block = require("teal.block")
+
+
+local B = block.BLOCK_INDEXES
+local lexer = require("teal.lexer")
+
+local interpolation = {}
+
+
+function interpolation.expand(template)
+   assert(template.kind == "string", "f!: expected a literal string")
+
+   local function utf8_character(code)
+      assert(code <= 0x10ffff and not (code >= 0xd800 and code <= 0xdfff), "f!: invalid Unicode escape")
+      if code < 0x80 then return string.char(code) end
+      if code < 0x800 then return string.char(0xc0 + math.floor(code / 64), 0x80 + code % 64) end
+      if code < 0x10000 then
+         return string.char(0xe0 + math.floor(code / 4096), 0x80 + math.floor(code / 64) % 64, 0x80 + code % 64)
+      end
+      return string.char(0xf0 + math.floor(code / 262144), 0x80 + math.floor(code / 4096) % 64,
+      0x80 + math.floor(code / 64) % 64, 0x80 + code % 64)
+   end
+
+   local function decode_literal(raw)
+      local opening = raw:match("^%[=*%[")
+      if opening then
+         local text = raw:sub(#opening + 1, -#opening - 1):gsub("\r\n", "\n"):gsub("\r", "\n")
+         return text:sub(1, 1) == "\n" and text:sub(2) or text
+      end
+      local text = raw:sub(2, -2)
+      local escapes = { a = "\a", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t", v = "\v",
+      ["\\"] = "\\", ['"'] = '"', ["'"] = "'", }
+      local result, index = {}, 1
+      while index <= #text do
+         local char = text:sub(index, index)
+         if char ~= "\\" then
+            table.insert(result, char)
+            index = index + 1
+         else
+            index = index + 1
+            local escape = text:sub(index, index)
+            if escapes[escape] then
+               table.insert(result, escapes[escape]); index = index + 1
+            elseif escape == "z" then
+               index = index + 1
+               while text:sub(index, index):match("%s") do index = index + 1 end
+            elseif escape == "x" then
+               table.insert(result, string.char(assert(tonumber(text:sub(index + 1, index + 2), 16))))
+               index = index + 3
+            elseif escape == "u" then
+               local digits = assert(text:sub(index):match("^u{(%x+)}"), "f!: invalid Unicode escape")
+               table.insert(result, utf8_character(assert(tonumber(digits, 16))))
+               index = index + #digits + 3
+            elseif escape:match("%d") then
+               local digits = text:sub(index):match("^%d%d?%d?")
+               table.insert(result, string.char(assert(tonumber(digits))))
+               index = index + #digits
+            elseif escape == "\n" or escape == "\r" then
+               table.insert(result, "\n")
+               index = index + (text:sub(index, index + 1) == "\r\n" and 2 or 1)
+            else
+               error("f!: invalid string escape", 0)
+            end
+         end
+      end
+      return table.concat(result)
+   end
+
+   local function at(kind, tk)
+      return { kind = kind, tk = tk, f = template.f, y = template.y, x = template.x }
+   end
+   local function literal(text)
+      return at("string", string.format("%q", text))
+   end
+   local function binary(kind, tk, left, right)
+      local result = at(kind, tk)
+      result[B.OP.E1] = left
+      result[B.OP.E2] = right
+      return result
+   end
+   local function call(callee, arguments)
+      local args = at("expression_list", "(")
+      for i, argument in ipairs(arguments) do args[i] = argument end
+      return binary("op_funcall", "(", callee, args)
+   end
+
+   local function read_field(source)
+      local tokens, errs = lexer.lex(source, template.f)
+      if #errs > 0 then error("f!: " .. errs[1].msg, 0) end
+      local index = 1
+      local function consume(tk)
+         if tokens[index].tk ~= tk then return false end
+         index = index + 1
+         return true
+      end
+      local function expect(tk)
+         if not consume(tk) then error("f!: expected '" .. tk .. "' in interpolation field", 0) end
+      end
+      local function name()
+         local token = tokens[index]
+         if token.kind ~= "identifier" then error("f!: expected a name in interpolation field", 0) end
+         index = index + 1
+         return at("identifier", token.tk)
+      end
+      local function scalar()
+         local token = tokens[index]
+         if token.kind == "string" or token.kind == "integer" or token.kind == "number" then
+            index = index + 1
+            return at(token.kind, token.tk)
+         elseif token.tk == "true" or token.tk == "false" then
+            index = index + 1
+            return at("boolean", token.tk)
+         elseif consume("nil") then
+            return at("nil", "nil")
+         elseif token.tk == "-" and (tokens[index + 1].kind == "integer" or tokens[index + 1].kind == "number") then
+            local number = tokens[index + 1]
+            index = index + 2
+            local result = at("op_unm", "-")
+            result[B.OP.E1] = at(number.kind, number.tk)
+            return result
+         end
+      end
+
+      local reference
+      local function argument()
+         return scalar() or reference()
+      end
+      local function arguments()
+         local args = {}
+         if not consume(")") then
+            repeat
+               table.insert(args, argument())
+            until not consume(",")
+            expect(")")
+         end
+         return args
+      end
+      reference = function()
+         local result = name()
+         while true do
+            if consume(".") then
+               result = binary("op_dot", ".", result, name())
+            elseif consume("[") then
+               result = binary("op_index", "[", result, argument())
+               expect("]")
+            elseif consume("(") then
+               result = call(result, arguments())
+            elseif consume(":") then
+               local method = binary("op_colon", ":", result, name())
+               expect("(")
+               result = call(method, arguments())
+            else
+               return result
+            end
+         end
+      end
+
+      local result = reference()
+      if tokens[index].kind ~= "$EOF$" then
+         error("f!: expected a name, access, or call in interpolation field", 0)
+      end
+      return result
+   end
+
+   local text = decode_literal(template.tk)
+   local pieces = {}
+   local pending = {}
+   local format_parts = {}
+   local format_arguments = {}
+   local uses_format = false
+   local function flush()
+      if #pending > 0 then
+         local part = table.concat(pending)
+         table.insert(pieces, literal(part))
+         table.insert(format_parts, (part:gsub("%%", "%%%%")))
+         pending = {}
+      end
+   end
+
+   local function skip_quote(index)
+      local quote = text:sub(index, index)
+      index = index + 1
+      while index <= #text do
+         local char = text:sub(index, index)
+         if char == "\\" then index = index + 2
+         elseif char == quote then return index + 1
+         else index = index + 1 end
+      end
+      error("f!: unterminated string in interpolation field", 0)
+   end
+   local function skip_long(index)
+      local equals = text:sub(index):match("^%[(=*)%[")
+      if equals == nil then return nil end
+      local closing = "]" .. equals .. "]"
+      local finish = text:find(closing, index + #equals + 2, true)
+      assert(finish, "f!: unterminated long string in interpolation field")
+      return finish + #closing
+   end
+   local function scan_field(index)
+      local start = index
+      while index <= #text do
+         local char = text:sub(index, index)
+         local long_end = char == "[" and skip_long(index)
+         if char == '"' or char == "'" then
+            index = skip_quote(index)
+         elseif long_end then
+            index = long_end
+         elseif char == "}" then
+            return text:sub(start, index - 1), nil, index + 1
+         elseif char == ":" and not text:match("^:%s*[%a_][%w_]*%s*%(", index) then
+            local finish = text:find("}", index + 1, true)
+            assert(finish, "f!: unmatched '{'")
+            return text:sub(start, index - 1), text:sub(index + 1, finish - 1), finish + 1
+         else
+            index = index + 1
+         end
+      end
+      error("f!: unmatched '{'", 0)
+   end
+
+   local function format_specifier(spec)
+      if not spec or spec == "" then return nil end
+      if spec:sub(1, 1) == "%" then spec = spec:sub(2) end
+      local flags, width, precision, conversion = spec:match("^([%-%+ #0]*)(%d*)(%.?%d*)([cdiouxXeEfgGaAqs])$")
+      assert(flags, "f!: invalid format specifier '" .. spec .. "'")
+      assert(#width <= 2 and (#precision == 0 or (precision:match("^%.%d+$") and #precision <= 3)),
+      "f!: format width and precision must be between 0 and 99")
+      local format = "%" .. spec
+      local sample = (conversion == "s" or conversion == "q") and "" or 0
+      local valid, err = pcall(string.format, format, sample)
+      assert(valid, "f!: invalid format specifier: " .. tostring(err))
+      return format
+   end
+
+   local index = 1
+   while index <= #text do
+      local char, pair = text:sub(index, index), text:sub(index, index + 1)
+      if pair == "{{" or pair == "}}" then
+         table.insert(pending, char); index = index + 2
+      elseif char == "{" then
+         flush()
+         local source, spec, finish = scan_field(index + 1)
+         source = source:match("^%s*(.-)%s*$")
+         assert(source ~= "", "f!: empty interpolation field")
+         local expression = at("paren", "(")
+         expression[B.PAREN.EXP] = read_field(source)
+         local format = format_specifier(spec)
+         if format then uses_format = true end
+         local argument = format and expression or call(at("identifier", "tostring"), { expression })
+         table.insert(pieces, argument)
+         table.insert(format_parts, format or "%s")
+         table.insert(format_arguments, argument)
+         index = finish
+      elseif char == "}" then
+         error("f!: unmatched '}' (use '}}' for a literal brace)", 0)
+      else
+         table.insert(pending, char); index = index + 1
+      end
+   end
+   flush()
+   if #format_arguments == 0 then return pieces[1] or literal("") end
+   if uses_format then
+      table.insert(format_arguments, 1, literal(table.concat(format_parts)))
+      local callee = binary("op_dot", ".", at("identifier", "string"), at("identifier", "format"))
+      return call(callee, format_arguments)
+   end
+   local result = pieces[#pieces]
+   for i = #pieces - 1, 1, -1 do
+      result = binary("op_concat", "..", pieces[i], result)
+   end
+   return result
+end
+
+return interpolation
 
 end
 
@@ -17786,6 +18275,24 @@ local lexer = { Comment = {}, Token = {} }
 
 
 
+
+
+
+lexer.sources = setmetatable({}, { __mode = "k" })
+
+function lexer.string_contents(tk)
+   if not tk then return nil end
+   local first = tk:sub(1, 1)
+   if first == '"' or first == "'" then
+      return tk:sub(2, -2)
+   end
+   local opening = tk:match("^%[=*%[")
+   if opening then
+      local start = #opening + 1
+      return tk:sub(start, -start)
+   end
+   return tk
+end
 
 do
 
@@ -18642,6 +19149,7 @@ do
       end
       table.insert(tokens, { x = x + 1, y = y, tk = "$EOF$", kind = "$EOF$", comments = comments })
 
+      lexer.sources[tokens] = input
       return tokens, errs
    end
 end
@@ -18749,6 +19257,7 @@ local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 th
 local block = require("teal.block")
 
 
+
 local BLOCK_INDEXES = block.BLOCK_INDEXES
 local child_limit = block.child_limit
 local protected_call = pcall
@@ -18757,6 +19266,7 @@ local errors = require("teal.errors")
 
 
 local ast = require("teal.ast")
+local string_contents = require("teal.lexer").string_contents
 
 
 
@@ -18764,6 +19274,9 @@ local ast = require("teal.ast")
 local macro_gen_target = ((_G).jit and load("return true ? 1 : 2", "=(syntax probe)", "t")) and "luajit" or "5.1"
 
 local macro_eval = {}
+
+
+
 
 
 
@@ -18803,6 +19316,7 @@ local function clone_value(v, splice_name, keep_positions)
       yend = v.yend,
       xend = v.xend,
    }
+   block.copy_source_range(v, out)
    if keep_positions and keep_positions[v] then
       keep_positions[out] = true
    end
@@ -18810,7 +19324,7 @@ local function clone_value(v, splice_name, keep_positions)
       local child = v[idx]
       if child then out[idx] = clone_value(child, nil, keep_positions) end
    end
-   return out
+   return setmetatable(out, block.metatable)
 end
 
 
@@ -18905,6 +19419,7 @@ local function reanchor_block_positions(b, where_y, where_x,
       return
    end
    seen_blocks[b] = true
+   if not getmetatable(b) then setmetatable(b, block.metatable) end
 
    if not (keep_positions and keep_positions[b]) then
       if where_y then
@@ -18926,9 +19441,9 @@ end
 local function remember_blocks(b, blocks)
    if blocks[b] then return end
    blocks[b] = true
-   for idx = 1, child_limit(b) do
-      local child = b[idx]
-      if child then remember_blocks(child, blocks) end
+   if not getmetatable(b) then setmetatable(b, block.metatable) end
+   for key, child in pairs(b) do
+      if math.type(key) == "integer" and child.kind ~= nil then remember_blocks(child, blocks) end
    end
 end
 
@@ -18997,19 +19512,105 @@ local function require_call_module_name(n)
       n[BLOCK_INDEXES.OP.E2][1].kind == "string" and
       n[BLOCK_INDEXES.OP.E2][1].tk then
 
-      return block.string_value(n[BLOCK_INDEXES.OP.E2][1])
+      return string_contents(n[BLOCK_INDEXES.OP.E2][1].tk)
    end
    return nil
 end
 
-function macro_eval.new_env(errs, parse_expression)
+local host_min_integer = rawget(math, "mininteger")
+
+local function number_block(value, make)
+   local paren
+   local number
+   local native_integer = host_min_integer and math.type(value) == "integer"
+   if value ~= value or value == math.huge or value == -math.huge then
+      paren = make("paren", "(")
+      number = make("op_div", "/")
+      local numerator = value ~= value and 0 or value < 0 and -1 or 1
+      number[BLOCK_INDEXES.OP.E1] = number_block(numerator, make)
+      number[BLOCK_INDEXES.OP.E2] = make("integer", "0")
+   elseif native_integer and value == host_min_integer then
+
+      paren = make("paren", "(")
+      number = make("op_sub", "-")
+      number[BLOCK_INDEXES.OP.E1] = number_block(value + 1, make)
+      number[BLOCK_INDEXES.OP.E2] = make("integer", "1")
+   else
+      local signed = value < 0 or (value == 0 and 1 / value == -math.huge)
+      local is_integer = native_integer or
+      not host_min_integer and value % 1 == 0 and math.abs(value) <= 9007199254740992 and not (value == 0 and signed)
+      local magnitude = signed and -value or value
+      if is_integer then
+         number = make("integer", string.format("%d", magnitude))
+      else
+         local text = string.format("%.17g", magnitude)
+         if not text:find("[%.eE]") then text = text .. ".0" end
+         number = make("number", text)
+      end
+      if signed then
+         paren = make("paren", "(")
+         local negated = make("op_unm", "-")
+         negated[BLOCK_INDEXES.OP.E1] = number
+         number = negated
+      end
+   end
+   if paren then
+      paren[BLOCK_INDEXES.PAREN.EXP] = number
+      return paren
+   end
+   return number
+end
+
+local function literal_key_less(a, b)
+   local key_type = type(a)
+   if key_type ~= type(b) then return key_type < type(b) end
+   if type(a) == "number" then return a < (b) end
+   if type(a) == "string" then return a < (b) end
+   return a == false and b == true
+end
+
+local function value_to_block(value, make, seen)
+   if type(value) == "string" then
+      return make("string", (string.format("%q", value):gsub("\\\n", "\\n")))
+   elseif type(value) == "number" then
+      return number_block(value, make)
+   elseif type(value) == "boolean" then
+      return make("boolean", value and "true" or "false")
+   elseif value == nil then
+      return make("nil", "nil")
+   elseif type(value) == "table" then
+      assert(not seen[value], "to_block cannot convert a cyclic table")
+      seen[value] = true
+      local result = make("literal_table", "{")
+      local keys = {}
+      for key in next, value do keys[#keys + 1] = key end
+      table.sort(keys, literal_key_less)
+      local indexes = BLOCK_INDEXES.LITERAL_TABLE_ITEM
+      for _, key in ipairs(keys) do
+         local item = make("literal_table_item", "[")
+         item[indexes.KEY] = value_to_block(key, make, seen)
+         item[indexes.VALUE] = value_to_block(rawget(value, key), make, seen)
+         result[#result + 1] = item
+      end
+      seen[value] = nil
+      return result
+   end
+   error("to_block cannot convert a value of type " .. type(value), 0)
+end
+
+function macro_eval.new_env(errs)
    local env = {
-      macros = {},
-      signatures = {},
+      macros = {
+         code = function(b)
+            return b:as_table_block()
+         end,
+      },
+      signatures = { code = { kinds = { "either" }, vararg = "" } },
       imported_aliases = {},
       visited = {},
       keep_positions = nil,
       where = { f = "@macro", y = 1, x = 1 },
+      warnings = {},
       sandbox = {
          block = function(_)
             return { kind = "statements", f = "@macro", y = 1, x = 1, tk = "", yend = 1, xend = 1 }
@@ -19072,12 +19673,31 @@ function macro_eval.new_env(errs, parse_expression)
 
       },
    }
-   env.sandbox.block = function(kind)
+   env.sandbox.warn = function(message)
+      assert(type(message) == "string", "warn expects a string")
+      local warning = errors.at(env.where, message)
+      warning.tag = "macro"
+      table.insert(env.warnings, warning)
+   end
+   local function make_block(kind, tk)
       local w = env.where
+      local b = { kind = kind, f = w.f, y = w.y, x = w.x, tk = tk, yend = w.y, xend = w.x }
+      return setmetatable(b, block.metatable)
+   end
+   env.sandbox.block = function(kind)
       if not block.BLOCK_KINDS[kind] then
+         local w = env.where
          table.insert(errs, { filename = w.f, y = w.y, x = w.x, msg = "unknown block kind: " .. tostring(kind) })
       end
-      return { kind = kind, f = w.f, y = w.y, x = w.x, tk = "", yend = w.y, xend = w.x }
+      return make_block(kind, "")
+   end
+   env.sandbox.to_block = function(value)
+      return value_to_block(value, make_block, {})
+   end
+   env.sandbox.__teal_block = function(b, source)
+      remember_blocks(b, {})
+      if source then block.set_source_text(b, source) end
+      return b
    end
    env.sandbox.expect = function(b, k)
       if b and b.kind == k then
@@ -19090,26 +19710,7 @@ function macro_eval.new_env(errs, parse_expression)
    env.sandbox.clone = function(v, splice_name)
       return clone_value(v, splice_name, env.keep_positions)
    end
-   env.sandbox.string_value = block.string_value
-
-   env.sandbox.parse_expression = function(source)
-      assert(parse_expression, "expression parsing is unavailable in this macro environment")
-      local expression = parse_expression(source)
-      reanchor_block_positions(expression, env.where.y, env.where.x, {})
-      return expression
-   end
-
    return env
-end
-
-local function is_statement_kind(k)
-   return k == "assignment" or k == "local_declaration" or k == "global_declaration" or
-   k == "return" or k == "if" or k == "while" or k == "fornum" or k == "forin" or
-   k == "do" or k == "repeat" or k == "local_function" or k == "global_function" or
-   k == "record_function" or k == "newtype" or k == "pragma" or
-   k == "local_type" or k == "global_type" or k == "goto" or k == "label" or
-   k == "break" or k == "continue" or k == ";" or k == "comment" or k == "hashbang" or
-   k == "local_macroexp" or k == "local_macro"
 end
 
 local function is_expression_kind(k)
@@ -19127,11 +19728,11 @@ local function validate_statement_positions(b, statement)
       while b.kind == "paren" and b[BLOCK_INDEXES.PAREN.EXP] do
          b = b[BLOCK_INDEXES.PAREN.EXP]
       end
-      if b.kind ~= "statements" and b.kind ~= "op_funcall" and b.kind ~= "typeof_expression" and not is_statement_kind(b.kind) then
+      if not block.is_statement(b.kind) then
          return nil
       end
    end
-   if b.kind ~= "macro_quote" and b.kind ~= "local_macro" then
+   if b.kind ~= "macro_quote" and not block.is_macro_declaration(b.kind) then
       for i = 1, child_limit(b) do
          local child = b[i]
          if child then
@@ -19181,7 +19782,7 @@ local function add_for_shadows(b)
    end
 end
 
-local function compile_local_macro(mb, filename, read_lang, env, errs)
+local function compile_macro(mb, filename, read_lang, env, errs)
    local name_block = mb[BLOCK_INDEXES.LOCAL_MACRO.NAME]
    if not name_block or name_block.kind ~= "identifier" then
       return
@@ -19213,6 +19814,12 @@ local function compile_local_macro(mb, filename, read_lang, env, errs)
             idx = idx + 1
          end
       end
+   end
+
+   if mb[BLOCK_INDEXES.LOCAL_MACRO.INTERPOLATION] then
+      env.macros[macro_key] = require("teal.interpolation").expand
+      env.signatures[macro_key] = sig
+      return
    end
 
    local cache_key = filename .. "\0" .. read_lang .. "\0" .. macro_key .. "\0" ..
@@ -19625,22 +20232,22 @@ local function remove_macro_only_requires(node, imported_aliases)
    for i = at + 1, count do node[i] = nil end
 end
 
-function macro_eval.compile_all_and_expand(node, filename, read_lang, errs, parse_expression)
-   local env = macro_eval.new_env(errs, parse_expression)
+function macro_eval.compile_all_and_expand(node, filename, read_lang, errs)
+   local env = macro_eval.new_env(errs)
    local aliases = {}
 
    local collected_operators = {}
    local function collect_operators(b)
       if collected_operators[b] then return end
       collected_operators[b] = true
-      if b.kind == "local_macro" or b.kind == "macro_quote" then return end
+      if block.is_macro_declaration(b.kind) or b.kind == "macro_quote" then return end
       local remove
       for index = 1, child_limit(b) do
          local child = b[index]
          if child then
-            if child.kind == "local_macro" and child[BLOCK_INDEXES.LOCAL_MACRO.OPERATOR] then
+            if block.is_macro_declaration(child.kind) and child[BLOCK_INDEXES.LOCAL_MACRO.OPERATOR] then
                if child[BLOCK_INDEXES.LOCAL_MACRO.TARGET] then aliases[#aliases + 1] = child
-               else compile_local_macro(child, filename, read_lang, env, errs) end
+               else compile_macro(child, child.f or filename, read_lang, env, errs) end
                remove = remove or {}
                remove[index] = true
             else
@@ -19666,11 +20273,11 @@ function macro_eval.compile_all_and_expand(node, filename, read_lang, errs, pars
    local count = #node
    for i = 1, count do
       local it = node[i]
-      if it and it.kind == "local_macro" then
+      if it and block.is_macro_declaration(it.kind) then
          if it[BLOCK_INDEXES.LOCAL_MACRO.TARGET] then
             aliases[#aliases + 1] = it
          else
-            compile_local_macro(it, filename, read_lang, env, errs)
+            compile_macro(it, it.f or filename, read_lang, env, errs)
          end
       else
          at = at + 1
@@ -19683,7 +20290,7 @@ function macro_eval.compile_all_and_expand(node, filename, read_lang, errs, pars
 
    node = traverse_invoking_macros(node, filename, env, errs, "stmt")
    remove_macro_only_requires(node, env.imported_aliases)
-   return node
+   return node, #env.warnings > 0 and env.warnings or nil
 end
 
 return macro_eval
@@ -19996,10 +20603,11 @@ parser.node_at = ast.node_at
 parser.lang_heuristic = ast.lang_heuristic
 
 function parser.parse(input, filename, parse_lang)
-   local block_ast, read_errs = reader.read(input, filename, parse_lang)
+   local block_ast, read_errs, warnings = reader.read(input, filename, parse_lang, nil, nil, nil, nil, true)
    read_errs = read_errs or {}
 
-   local ast_nodes, parse_errs, required = ast.parse_blocks(block_ast, filename, parse_lang)
+   local ast_nodes, parse_errs, required = ast.parse_blocks(block_ast, filename, parse_lang);
+   (ast_nodes).macro_warnings = warnings
    for _, e in ipairs(parse_errs) do
       table.insert(read_errs, e)
    end
@@ -20009,8 +20617,9 @@ end
 
 function parser.parse_program(tokens, errs, filename, parse_lang)
    errs = errs or {}
-   local block_ast = reader.read_program(tokens, errs, filename, parse_lang)
-   local ast_nodes, parse_errs, required = ast.parse_program_block(block_ast, filename or "input", parse_lang)
+   local block_ast, warnings = reader.read_program(tokens, errs, filename, parse_lang, nil, nil, nil, nil, nil, true)
+   local ast_nodes, parse_errs, required = ast.parse_program_block(block_ast, filename or "input", parse_lang);
+   (ast_nodes).macro_warnings = warnings
    for _, e in ipairs(parse_errs) do
       table.insert(errs, e)
    end
@@ -21236,6 +21845,7 @@ local block = require("teal.block")
 
 
 
+
 local macro_eval = require("teal.macro_eval")
 
 
@@ -21288,8 +21898,15 @@ reader.BLOCK_INDEXES = BLOCK_INDEXES
 
 
 
+
+
+
+
+
+
 local module_macro_cache = {}
 local module_macro_missing = {}
+local module_global_macros_missing = {}
 local module_macro_loading = {}
 local read_program_depth = 0
 
@@ -21334,7 +21951,7 @@ function reader.node_is_require_call(n)
       n[BLOCK_INDEXES.OP.E2][1].kind == "string" then
 
 
-      return block.string_value(n[BLOCK_INDEXES.OP.E2][1])
+      return lexer.string_contents(n[BLOCK_INDEXES.OP.E2][1].tk)
    end
    return nil
 end
@@ -21389,6 +22006,8 @@ local function path_block_to_string(node)
    end
    return nil
 end
+
+
 
 
 
@@ -21553,15 +22172,18 @@ local function verify_end(ps, i, istart, node)
    return fail(ps, i, "syntax error, expected 'end' to close construct started at " .. ps.filename .. ":" .. ps.tokens[istart].y .. ":" .. ps.tokens[istart].x .. ":")
 end
 
-local node_mt = {
-   __tostring = function(n)
-      return n.f .. ":" .. n.y .. ":" .. n.x .. " " .. n.kind
-   end,
-}
+local node_mt = block.metatable
+
+local function mark_source(ps, b, first, last)
+   if b then
+      setmetatable(b, node_mt)
+      if ps.source then block.set_source_range(b, ps.source, first, last) end
+   end
+end
 
 local function new_block(ps, i, kind)
    local token = ps.tokens[i]
-   return setmetatable({
+   local node = setmetatable({
       f = ps.filename,
       y = token.y,
       x = token.x,
@@ -21570,6 +22192,8 @@ local function new_block(ps, i, kind)
       yend = token.y,
       xend = token.x + #token.tk - 1,
    }, node_mt)
+   if ps.source then block.set_source_range(node, ps.source, token, token) end
+   return node
 end
 
 local new_type = new_block
@@ -21630,8 +22254,8 @@ local function clone_block_deep(b)
       tk = b.tk,
       yend = b.yend,
       xend = b.xend,
-      qualifier_dots = b.qualifier_dots,
    }
+   block.copy_source_range(b, copy)
    for idx = 1, block.child_limit(b) do
       local child = b[idx]
       if child then copy[idx] = clone_block_deep(child) end
@@ -22141,6 +22765,7 @@ local function skip(ps, i, skip_fn)
    local err_ps = {
       filename = ps.filename,
       tokens = ps.tokens,
+      source = ps.source,
       token_edits = ps.token_edits,
       errs = {},
       read_lang = ps.read_lang,
@@ -22153,6 +22778,7 @@ local function skip(ps, i, skip_fn)
       operators_shared = ps.operators_shared,
       macro_scope = ps.macro_scope,
       require_aliases = ps.require_aliases,
+      macro_requires = ps.macro_requires,
       imported_macro_decls = ps.imported_macro_decls,
       imported_macro_keys = ps.imported_macro_keys,
       macro_aliases = ps.macro_aliases,
@@ -22210,15 +22836,22 @@ end
 
 local function collect_module_macro_exports(node, errs, filename)
    local exports = {}
+   local globals = {}
    local owners = collect_macro_owner_paths(node)
    local return_path = top_level_return_path(node)
 
    for _, stmt in ipairs(node) do
-      if stmt and
-         stmt.kind == "local_macro" and
-         stmt[BLOCK_INDEXES.LOCAL_MACRO.OWNER] and
+      if stmt.kind == "global_macro" then
+         local name = stmt[BLOCK_INDEXES.GLOBAL_MACRO.NAME]
+         if name then
+            local sig = build_macro_sig(stmt[BLOCK_INDEXES.GLOBAL_MACRO.ARGS], errs, filename, name.tk)
+            sig.operator = operator_spec_from_block(stmt[BLOCK_INDEXES.GLOBAL_MACRO.OPERATOR])
+            local exported = { key = name.tk, sig = sig, decl = stmt }
+            globals[name.tk] = exported
+            table.insert(exports, exported)
+         end
+      elseif stmt.kind == "local_macro" and stmt[BLOCK_INDEXES.LOCAL_MACRO.OWNER] and
          not stmt[BLOCK_INDEXES.LOCAL_MACRO.IMPORT_ALIAS] then
-
          local owner = stmt[BLOCK_INDEXES.LOCAL_MACRO.OWNER]
          local owner_key = path_block_to_string(owner)
          local name = stmt[BLOCK_INDEXES.LOCAL_MACRO.NAME]
@@ -22245,16 +22878,19 @@ local function collect_module_macro_exports(node, errs, filename)
       end
    end
 
-   return exports
+   return { exports = exports, globals = globals }
 end
 
-local function load_module_macro_info(ps, module_name)
+local function load_module_macro_info(ps, module_name, globals_only)
    if module_macro_missing[module_name] then
       return nil
    end
    local cached = module_macro_cache[module_name]
    if cached ~= nil then
       return cached
+   end
+   if globals_only and module_global_macros_missing[module_name] then
+      return nil
    end
 
    if module_macro_loading[module_name] then
@@ -22268,6 +22904,11 @@ local function load_module_macro_info(ps, module_name)
       module_macro_loading[module_name] = nil
       return nil
    end
+   if globals_only and not (code:find("%f[%w_]global%f[^%w_]") and code:find("%f[%w_]macro%f[^%w_]")) then
+      module_global_macros_missing[module_name] = true
+      module_macro_loading[module_name] = nil
+      return nil
+   end
 
    local lang = lang_heuristic(found, code)
    local mod_node, mod_errs = reader.read(code, found, lang, true, true)
@@ -22275,9 +22916,7 @@ local function load_module_macro_info(ps, module_name)
       table.insert(ps.errs, e)
    end
 
-   local info = {
-      exports = collect_module_macro_exports(mod_node, ps.errs, found),
-   }
+   local info = collect_module_macro_exports(mod_node, ps.errs, found)
 
    module_macro_cache[module_name] = info
    module_macro_loading[module_name] = nil
@@ -22339,6 +22978,7 @@ local function import_module_macros(ps, alias, module_name)
          if exp.sig.operator then writable_macro_signatures(ps)[exp.sig.operator.binding] = exp.sig end
 
          local imported_decl = clone_block_deep(exp.decl)
+         imported_decl.kind = "local_macro"
          local parts = split_dotted_path(imported_key)
          local macro_name = parts[#parts]
          parts[#parts] = nil
@@ -22365,7 +23005,35 @@ local function import_module_macros(ps, alias, module_name)
             kind = "identifier",
          }, node_mt)
 
+
+         if module_name:gsub("/", ".") == "auxlib.format" and exp.key == "f" then
+            imported_decl[BLOCK_INDEXES.LOCAL_MACRO.INTERPOLATION] = imported_decl[BLOCK_INDEXES.LOCAL_MACRO.NAME]
+         end
          table.insert(ps.imported_macro_decls, imported_decl)
+      end
+   end
+end
+
+local function import_global_macro(ps, name)
+   for _, needed in ipairs(ps.macro_requires) do
+      local info = load_module_macro_info(ps, needed.module_name, true)
+      local export = info and info.globals[name]
+      if export then
+         local signatures = writable_macro_signatures(ps)
+         signatures[name] = export.sig
+         if export.sig.operator then signatures[export.sig.operator.binding] = export.sig end
+         local key = "@global:" .. name
+         if not ps.imported_macro_keys[key] then
+            ps.imported_macro_keys[key] = true
+            local declaration = clone_block_deep(export.decl)
+            if needed.alias then
+               declaration[BLOCK_INDEXES.GLOBAL_MACRO.IMPORT_ALIAS] = {
+                  kind = "identifier", tk = needed.alias, f = declaration.f, y = declaration.y, x = declaration.x,
+               }
+            end
+            table.insert(ps.imported_macro_decls, declaration)
+         end
+         return export.sig
       end
    end
 end
@@ -22451,6 +23119,7 @@ local function read_table_item(ps, i, n)
          local try_ps = {
             filename = ps.filename,
             tokens = ps.tokens,
+            source = ps.source,
             token_edits = ps.token_edits,
             errs = {},
             read_lang = ps.read_lang,
@@ -22463,6 +23132,7 @@ local function read_table_item(ps, i, n)
             operators_shared = ps.operators_shared,
             macro_scope = ps.macro_scope,
             require_aliases = ps.require_aliases,
+            macro_requires = ps.macro_requires,
             imported_macro_decls = ps.imported_macro_decls,
             imported_macro_keys = ps.imported_macro_keys,
             macro_aliases = ps.macro_aliases,
@@ -22571,10 +23241,12 @@ local function read_bracket_list(ps, i, list, open, close, sep, read_item)
 end
 
 local function read_table_literal(ps, i)
+   local first = ps.tokens[i]
    local node = new_block(ps, i, "literal_table")
    local middle = ps.ternary_middle
    ps.ternary_middle = false
    i, node = read_bracket_list(ps, i, node, "{", "}", "term", read_table_item)
+   mark_source(ps, node, first, ps.tokens[i - 1])
    ps.ternary_middle = middle
    return i, node
 end
@@ -22668,7 +23340,7 @@ local function read_macro_args_with_sig(ps, i, sig, implicit_args)
                local eof_prev = ps2.tokens[math.max(ii, jend - 1)]
                slice[nt] = { x = eof_prev.x, y = eof_prev.y, tk = "$EOF$", kind = "$EOF$" }
                local errs2 = {}
-               local block_ast = reader.read_program(slice, errs2, ps2.filename, ps2.read_lang, true, true)
+               local block_ast = reader.read_program(slice, errs2, ps2.filename, ps2.read_lang, true, true, nil, nil, ps2.source)
                if #errs2 == 0 and block_ast then
                   if can_split_on_comma and
                      block_ast.kind == "statements" and
@@ -22733,7 +23405,7 @@ local function read_macro_args_with_sig(ps, i, sig, implicit_args)
                local eof_prev = ps2.tokens[math.max(ii, j - 1)]
                slice[nt] = { x = eof_prev.x, y = eof_prev.y, tk = "$EOF$", kind = "$EOF$" }
                local errs2 = {}
-               local block_fallback = reader.read_program(slice, errs2, ps2.filename, ps2.read_lang, true, true)
+               local block_fallback = reader.read_program(slice, errs2, ps2.filename, ps2.read_lang, true, true, nil, nil, ps2.source)
                for _, e in ipairs(errs2) do table.insert(ps2.errs, e) end
                best_block = block_fallback
                best_j = j
@@ -22768,6 +23440,7 @@ local function read_macro_args_with_sig(ps, i, sig, implicit_args)
                   table.insert(sblk, best_block[idx])
                end
                end_at(sblk, ps2.tokens[best_j])
+               mark_source(ps2, sblk, ps2.tokens[ii], ps2.tokens[best_j - 1])
                return best_j, sblk, n + 1
             else
                return best_j, best_block, n + 1
@@ -22786,6 +23459,7 @@ local function read_trying_list(ps, i, list, read_item, ret_lookahead)
    local try_ps = {
       filename = ps.filename,
       tokens = ps.tokens,
+      source = ps.source,
       token_edits = ps.token_edits,
       errs = {},
       read_lang = ps.read_lang,
@@ -22798,6 +23472,7 @@ local function read_trying_list(ps, i, list, read_item, ret_lookahead)
       operators_shared = ps.operators_shared,
       macro_scope = ps.macro_scope,
       require_aliases = ps.require_aliases,
+      macro_requires = ps.macro_requires,
       imported_macro_decls = ps.imported_macro_decls,
       imported_macro_keys = ps.imported_macro_keys,
       macro_aliases = ps.macro_aliases,
@@ -22960,12 +23635,11 @@ local function read_simple_type_or_nominal(ps, i)
    end
 
    while ps.tokens[i].tk == "." do
-      typ.qualifier_dots = typ.qualifier_dots or {}
-      table.insert(typ.qualifier_dots, ps.tokens[i])
+      local dot_index = i
       i = i + 1
       if ps.tokens[i].kind == "identifier" then
          local nom = new_block(ps, i, "identifier")
-         nom.tk = ps.tokens[i].tk
+         nom[BLOCK_INDEXES.NOMINAL_TYPE_PART.DOT] = new_block(ps, dot_index, ".")
          table.insert(typ, nom)
          i = i + 1
       elseif ps.allow_macro_vars and ps.tokens[i].tk == "$" then
@@ -22978,11 +23652,10 @@ local function read_simple_type_or_nominal(ps, i)
          end
          local nom = { f = ps.filename, y = dtk.y, x = dtk.x, kind = "macro_var", [BLOCK_INDEXES.MACRO_VAR.NAME] = ident, tk = "$" }
          table.insert(typ, nom)
-         i = i + 0
       else
-         end_at(typ, ps.tokens[i - 1])
+         end_at(typ, ps.tokens[dot_index])
          fail(ps, i, "syntax error, expected identifier")
-         table.insert(typ, new_block(ps, i - 1, "error_block"))
+         table.insert(typ, new_block(ps, dot_index, "error_block"))
          return i, typ
       end
    end
@@ -23262,6 +23935,8 @@ local function find_macro_signature(ps, name)
       if alias then
          ensure_required_alias_macros(ps, alias)
          sig = ps.macro_scope.signatures[name]
+      else
+         sig = import_global_macro(ps, name)
       end
    end
    return sig
@@ -23639,6 +24314,7 @@ do
       end
       if prefix then
          i = i + prefix_width
+         local first = ps.tokens[i]
          local previous_errors = #ps.errs
          i, e1 = P(ps, i)
          if not e1 then
@@ -23647,7 +24323,7 @@ do
             end
             return i
          end
-         i, e1 = E(ps, i, e1, prefix.precedence)
+         i, e1 = E(ps, i, e1, prefix.precedence, first)
          e1 = operator_invocation(ps, t1, prefix, e1)
       elseif precedences[1][t1.tk] ~= nil then
          local op_kind = op_map[1][t1.tk]
@@ -23658,7 +24334,7 @@ do
             fail(ps, prev_i, "expected an expression")
             return i
          end
-         i, e1 = E(ps, i, e1, precedences[1][t1.tk])
+         i, e1 = E(ps, i, e1, precedences[1][t1.tk], ps.tokens[prev_i])
          e1 = { f = ps.filename, y = t1.y, x = t1.x, kind = op_kind, [BLOCK_INDEXES.OP.E1] = e1, tk = t1.tk }
       elseif ps.allow_macro_vars and ps.tokens[i].tk == "$" then
          local dtk = ps.tokens[i]
@@ -23693,6 +24369,7 @@ do
          return i
       end
 
+      mark_source(ps, e1, t1, ps.tokens[i - 1])
       while true do
          if ps.custom_operators then
             local infix = find_operator(ps, i, "infix")
@@ -23700,6 +24377,7 @@ do
             if postfix and postfix.precedence >= 100 and not infix then
                e1 = operator_invocation(ps, ps.tokens[i], postfix, e1)
                i = i + postfix_width
+               mark_source(ps, e1, t1, ps.tokens[i - 1])
             elseif infix or postfix then
                break
             end
@@ -23923,6 +24601,7 @@ do
          if navigation then
             e1[BLOCK_INDEXES.OP.SAFE] = navigation
          end
+         mark_source(ps, e1, t1, ps.tokens[i - 1])
       end
 
       local reference = e1.kind == "op_dot" and e1[BLOCK_INDEXES.OP.E2] or e1
@@ -23934,10 +24613,11 @@ do
 
    read_prefix_expression = function(ps, i)
       local lhs
+      local first = ps.tokens[i]
       i, lhs = P(ps, i)
       local tk = ps.tokens[i].tk
       if lhs and tk ~= "~=" then
-         i, lhs = E(ps, i, lhs, 0)
+         i, lhs = E(ps, i, lhs, 0, first)
       end
       return i, lhs
    end
@@ -23955,7 +24635,7 @@ do
       return precedences[2][tk], is_right_assoc[tk], nil, 1, "infix"
    end
 
-   E = function(ps, i, lhs, min_precedence)
+   E = function(ps, i, lhs, min_precedence, first)
       while true do
          local precedence, right, custom, width, fixity = next_operator(ps, i)
          if not precedence or precedence < min_precedence then break end
@@ -23965,12 +24645,13 @@ do
             lhs = operator_invocation(ps, token, custom, lhs)
          else
             local rhs
+            local rhs_first = ps.tokens[i]
             i, rhs = P(ps, i)
             if not rhs then return fail(ps, i, "expected an expression") end
             while true do
                local next_prec = next_operator(ps, i)
                if not next_prec or next_prec < precedence or (next_prec == precedence and not right) then break end
-               i, rhs = E(ps, i, rhs, next_prec)
+               i, rhs = E(ps, i, rhs, next_prec, rhs_first)
                if not rhs then return fail(ps, i, "expected an expression") end
             end
             if custom then
@@ -23980,6 +24661,7 @@ do
                [BLOCK_INDEXES.OP.E1] = lhs, [BLOCK_INDEXES.OP.E2] = rhs, tk = token.tk, }
             end
          end
+         mark_source(ps, lhs, first, ps.tokens[i - 1])
       end
       return i, lhs
    end
@@ -23989,7 +24671,7 @@ do
       local istart = i
       i, lhs = P(ps, i)
       if lhs then
-         i, lhs = E(ps, i, lhs, 0)
+         i, lhs = E(ps, i, lhs, 0, ps.tokens[istart])
       end
       if lhs and ps.tokens[i].tk == "?" then
          local conditional = new_block(ps, i, "conditional")
@@ -24001,6 +24683,7 @@ do
          i = verify_tk(ps, i, ":")
          i, conditional[3] = read_expression(ps, i)
          lhs = conditional
+         mark_source(ps, lhs, ps.tokens[istart], ps.tokens[i - 1])
       end
       if lhs then
          return i, lhs, 0
@@ -24725,7 +25408,7 @@ read_record_body = function(ps, i, def)
 
             local field_name
             if v.kind == "string" then
-               field_name = block.string_value(v)
+               field_name = lexer.string_contents(v.tk)
             else
                field_name = v.tk
             end
@@ -25126,7 +25809,7 @@ local function read_macro_alias_target(ps, i, node)
       if ps.tokens[i].kind ~= "string" or ps.tokens[i + 1].tk ~= ")" then
          return fail(ps, i, "Use one string literal in a macro import."), node
       end
-      module_name = block.string_value(new_block(ps, i, "string"))
+      module_name = lexer.string_contents(ps.tokens[i].tk)
       i = i + 2
       if ps.tokens[i].tk ~= "." then
          return fail(ps, i, "Select an exported macro after require."), node
@@ -25150,11 +25833,7 @@ local function read_macro_alias_target(ps, i, node)
    if owner and key then
       import_module_macros(ps, owner.tk, module_name)
    end
-   local signature = key and ps.macro_scope.signatures[key]
-   if not signature and key and not owner then
-      local alias = key:match("^([^.]+)%.")
-      if alias then ensure_required_alias_macros(ps, alias); signature = ps.macro_scope.signatures[key] end
-   end
+   local signature = find_macro_signature(ps, key)
    if signature then
       bind_macro_alias(ps, node, signature)
    elseif owner then
@@ -25168,15 +25847,15 @@ local function read_macro_alias_target(ps, i, node)
    return i, node
 end
 
-local function read_local_macro(ps, i)
+local function read_named_macro(ps, i, kind)
    ps.features.needs_macro_pass = true
    local istart = i
-   i = verify_tk(ps, i, "local")
+   i = i + 1
    i = verify_tk(ps, i, "macro")
-   local node = new_block(ps, istart, "local_macro")
+   local node = new_block(ps, istart, kind)
    i, node[BLOCK_INDEXES.LOCAL_MACRO.NAME] = read_macro_name(ps, i)
    i = verify_tk(ps, i, "!")
-   if ps.tokens[i].tk == "=" then
+   if kind == "local_macro" and ps.tokens[i].tk == "=" then
       return read_macro_alias_target(ps, i, node)
    end
 
@@ -25252,15 +25931,7 @@ local function resolve_macro_aliases(ps)
          local name = node[BLOCK_INDEXES.LOCAL_MACRO.NAME]
          local target = node[BLOCK_INDEXES.LOCAL_MACRO.TARGET]
          local target_key = path_block_to_string(target)
-         local sig = target_key and ps.macro_scope.signatures[target_key]
-
-         if not sig and target_key then
-            local require_alias = target_key:match("^([^.]+)%.")
-            if require_alias then
-               ensure_required_alias_macros(ps, require_alias)
-               sig = ps.macro_scope.signatures[target_key]
-            end
-         end
+         local sig = find_macro_signature(ps, target_key)
 
          if name and sig then
             if not ps.macro_scope.signatures[name.tk] or not node[BLOCK_INDEXES.LOCAL_MACRO.OPERATOR] then bind_macro_alias(ps, node, sig) end
@@ -25297,7 +25968,7 @@ local function read_local(ps, i)
    elseif ntk == "type" and (ps.tokens[i + 2].kind == "identifier" or (ps.allow_macro_vars and ps.tokens[i + 2].tk == "$")) then
       return read_type_declaration(ps, i + 2, "local_type", i)
    elseif ntk == "macro" and (ps.tokens[i + 2].kind == "identifier" or ps.tokens[i + 2].tk == "(") then
-      return read_local_macro(ps, i)
+      return read_named_macro(ps, i, "local_macro")
    elseif ntk == "macroexp" and ps.tokens[i + 2].kind == "identifier" then
       return read_local_macroexp(ps, i)
    elseif type_body_kinds[ntk] and (ps.tokens[i + 2].kind == "identifier" or (ps.allow_macro_vars and ps.tokens[i + 2].tk == "$")) then
@@ -25463,6 +26134,7 @@ needs_local_or_global = {
 }
 
 read_statements = function(ps, i, toplevel)
+   local first = ps.tokens[i]
    local outer_operators = ps.custom_operators
    local outer_macro_scope = ps.macro_scope
    if not toplevel then
@@ -25484,6 +26156,7 @@ read_statements = function(ps, i, toplevel)
          break
       end
       local tk = ps.tokens[i].tk
+      local statement_start = ps.tokens[i]
       local comment_i = i
       append_comment_blocks(ps, comment_i, node)
 
@@ -25491,7 +26164,13 @@ read_statements = function(ps, i, toplevel)
          break
       end
 
-      if tk == "macro" then
+      if tk == "global" and ps.tokens[i + 1].tk == "macro" and
+         (ps.tokens[i + 2].kind == "identifier" or ps.tokens[i + 2].tk == "(") then
+         if not toplevel then
+            fail(ps, i, "global macro declarations are only allowed at top level")
+         end
+         i, item = read_named_macro(ps, i, "global_macro")
+      elseif tk == "macro" then
          if not toplevel then
             i = fail(ps, i, "attached macro declarations are only allowed at top level")
             item = nil
@@ -25513,12 +26192,17 @@ read_statements = function(ps, i, toplevel)
       end
 
       if item then
+         mark_source(ps, item, statement_start, ps.tokens[i - 1])
          table.insert(node, item)
          if toplevel and (item.kind == "local_declaration" or item.kind == "local_type" or item.kind == "macro_invocation") then
             local alias, module_name = local_require_alias(item)
             if alias and module_name then
                ps.require_aliases[alias] = module_name
+               table.insert(ps.macro_requires, { module_name = module_name, alias = alias })
             end
+         elseif toplevel and item.kind == "op_funcall" then
+            local module_name = reader.node_is_require_call(item)
+            if module_name then table.insert(ps.macro_requires, { module_name = module_name }) end
          end
       elseif i > 1 then
 
@@ -25530,6 +26214,7 @@ read_statements = function(ps, i, toplevel)
    end
 
    end_at(node, ps.tokens[i])
+   mark_source(ps, node, first, ps.tokens[i - 1])
    ps.custom_operators = outer_operators
    ps.local_operators = outer_local_operators
    ps.operators_shared = outer_operators_shared
@@ -25537,10 +26222,20 @@ read_statements = function(ps, i, toplevel)
    return i, node
 end
 
-function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote)
+local function has_macro_tokens(text, tokens)
+   if text:find("!", 1, true) then
+      for _, token in ipairs(tokens) do
+         if token.tk == "!" then return true end
+      end
+   end
+   return false
+end
+
+function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote, source, for_ast)
    if read_program_depth == 0 then
       module_macro_cache = {}
       module_macro_missing = {}
+      module_global_macros_missing = {}
       module_macro_loading = {}
       operator_tries = setmetatable({}, { __mode = "k" })
    end
@@ -25561,8 +26256,14 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
          postfix = operator_context.postfix or {},
       }
    end
+   local text = lexer.sources[tokens]
+   if not source and text and (not for_ast or has_macro_tokens(text, tokens)) then
+
+      source = block.new_source(text)
+   end
    local ps = {
       tokens = tokens,
+      source = source,
       errs = errs,
       filename = filename,
       read_lang = read_lang,
@@ -25571,8 +26272,9 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
       in_macro_quote = in_macro_quote or false,
       features = {},
       custom_operators = operator_context,
-      macro_scope = { signatures = {} },
+      macro_scope = { signatures = { code = { kinds = { "either" }, vararg = "" } } },
       require_aliases = {},
+      macro_requires = {},
       imported_macro_decls = {},
       imported_macro_keys = {},
       macro_aliases = {},
@@ -25606,10 +26308,6 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
    end
    resolve_macro_aliases(ps)
 
-   for _, decl in ipairs(ps.imported_macro_decls) do
-      table.insert(node, decl)
-   end
-
    validate_attached_macro_owners(node, errs, filename)
 
    local seen = setmetatable({}, { __mode = "k" })
@@ -25629,14 +26327,7 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
                msg = "method-style macro invocation is not supported; use owner.macro!()",
             })
          elseif name then
-            local sig = ps.macro_scope.signatures[name]
-            if not sig then
-               local alias = name:match("^([^.]+)%.")
-               if alias then
-                  ensure_required_alias_macros(ps, alias)
-                  sig = ps.macro_scope.signatures[name]
-               end
-            end
+            local sig = find_macro_signature(ps, name)
             if sig then
                local provided = args and #args or 0
                local required = #sig.kinds
@@ -25657,22 +26348,20 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
    end
 
    if ps.features.needs_macro_pass then check_macro_arity(node) end
+   for _, decl in ipairs(ps.imported_macro_decls) do
+      if decl.kind == "global_macro" then
+         table.insert(node, 1, decl)
+      else
+         table.insert(node, decl)
+      end
+   end
 
    local lang = read_lang or "tl"
+   local warnings
 
 
    if ps.features.needs_macro_pass and not skip_macro_expand and #errs == 0 then
-      local function parse_expression(source)
-         local program, parse_errors = reader.read("return " .. source, filename, lang, false, true)
-         if #parse_errors > 0 then error("invalid expression: " .. parse_errors[1].msg, 0) end
-         if #program ~= 1 or program[1].kind ~= "return" then
-            error("expected a single expression", 0)
-         end
-         local expressions = program[1][BLOCK_INDEXES.RETURN.EXPS]
-         if not expressions or #expressions ~= 1 then error("expected a single expression", 0) end
-         return expressions[1]
-      end
-      node = macro_eval.compile_all_and_expand(node, filename, lang, errs, parse_expression)
+      node, warnings = macro_eval.compile_all_and_expand(node, filename, lang, errs)
    elseif ps.features.needs_macro_pass and not skip_macro_expand then
 
 
@@ -25682,7 +26371,7 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
       local function recover_macro_declarations(b)
          if recovered[b] then return end
          recovered[b] = true
-         if b.kind == "local_macro" then
+         if block.is_macro_declaration(b.kind) then
             for j = 1, block.child_limit(b) do b[j] = nil end
             b.kind = "error_block"
          else
@@ -25752,15 +26441,15 @@ function reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars
 
    errors.clear_redundant_errors(errs)
    read_program_depth = read_program_depth - 1
-   return node
+   return node, warnings
 end
 
-function reader.read(input, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote)
+function reader.read(input, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote, for_ast)
    filename = filename or "input"
    read_lang = read_lang or lang_heuristic(filename, input)
    local tokens, errs = lexer.lex(input, filename)
-   local node = reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote)
-   return node, errs
+   local node, warnings = reader.read_program(tokens, errs, filename, read_lang, allow_macro_vars, skip_macro_expand, operator_context, in_macro_quote, nil, for_ast)
+   return node, errs, warnings
 end
 
 return reader

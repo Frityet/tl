@@ -51,6 +51,4 @@ Call `instance:validate()` to rerun the checks. A write inside a table-valued
 property bypasses that property's setter.
 
 Use `implements(Interface, OtherInterface)` to declare interface conformance.
-Define the methods after the struct declaration. The macro uses
-`structs.define(class, descriptor)` to install the constructors and property
-hooks in the generated Lua.
+Define the methods after the struct declaration.

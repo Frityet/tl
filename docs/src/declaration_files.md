@@ -14,7 +14,7 @@ There are two ways to define these types:
 
 ### Composite Types
 
-````
+```
 local record MyCompositeType
    record MyPointType
       x: number
@@ -26,14 +26,14 @@ local record MyCompositeType
 end
 
 return MyCompositeType
-````
+```
 
 This will mean that references to `MyPointType` must be qualified (or locally declared) as
 `MyCompositeType.MyPointType`.
 
 ### Global Types
 
-````
+```
 global record MyPointType
    x: number
    y: number
@@ -42,7 +42,7 @@ end
 global record MyCompositeType
    center: MyPointType
 end
-````
+```
 
 These can now be used unqualified in any file that requires them.
 
@@ -63,7 +63,7 @@ checking environment, using the `--global-env-def` flag in the CLI or the
 For example, if you have a file called `love-example.d.tl` containing the
 definitions for LÖVE:
 
-````
+```
 -- love-example.d.tl
 
 global record love
@@ -71,34 +71,34 @@ global record love
       print: function(text: string, x: number, y: number)
    end
 end
-````
+```
 
 You can put `global_env_def = "love-example"` in a `tlconfig.lua` file at
 the root of your project, and `tl` will now assume that any globals declared
 in `love-example.d.tl` are available to other modules being compiled:
 
-````
+```
 -- tlconfig.lua
 
 return {
    global_env_def = "love-example"
 }
-````
+```
 
 Example usage:
 
-````
+```
 -- main.tl
 
 love.graphics.print("hello!", 0, 0)
-````
+```
 
-````
+```
 $ tl check main.tl
 ========================================
 Type checked main.tl
 0 errors detected
-````
+```
 
 Note that when using `tl gen`, this option does not generate code for the
 global environment module, and when using `tl run` it does not execute the

@@ -12,11 +12,11 @@ The declaration itself produces no Lua code.
 A macro expression is declared similarly to a function, only using
 `macroexp` instead of `function`:
 
-````lua
+```lua
 local macroexp add(a: number, b: number)
    return a + b
 end
-````
+```
 
 There are two important restrictions:
 
@@ -32,7 +32,7 @@ macros in a simple way.
 Because macroexps do not generate code on declaration, you can also
 declare a macroexp inline in a record definition:
 
-````lua
+```lua
 local record R
    x: number
 
@@ -43,19 +43,19 @@ end
 
 local r: R = { x = 10 }
 print(r:get_x())
-````
+```
 
 This generates the following code:
 
-````lua
+```lua
 local r: R = { x = 10 }
 print(r.x)
-````
+```
 
 You can also use them for metamethods: this will cause the metamethod to
 be expanded at compile-time, without requiring a metatable:
 
-````lua
+```lua
 local record R
    x: number
 
@@ -69,23 +69,23 @@ local s: R = { x = 20 }
 if r > s then
    print("yes")
 end
-````
+```
 
 This generates the following code:
 
-````lua
+```lua
 local r = { x = 10 }
 local s = { x = 20 }
 if s.x < r.x then
    print("yes")
 end
-````
+```
 
 This is used to implement the pseudo-metamethod `__is`, which is used to
 resolve the `is` operator. The `where` construct is syntax sugar to an
 `__is` declaration, meaning the following two constructs are equivalent:
 
-````lua
+```lua
 local record MyRecord is MyInterface
    where self.my_field == "my_record"
 end
@@ -97,7 +97,7 @@ local record MyRecord is MyInterface
       return self.my_field == "my_record"
    end
 end
-````
+```
 
 At this time, macroexp declarations within records do not allow inference,
 so the `function` type needs to be explicitly declared when implementing a

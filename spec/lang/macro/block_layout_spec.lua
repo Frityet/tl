@@ -15,6 +15,7 @@ describe('structural block metadata', function()
          data[1] += 2
          local value = deref data
          local text = [=[hello]=]
+         local instance: Namespace . Box<integer>
       ]], 'layout.tl', 'tl', false, true)
       assert.same({}, errors)
 
@@ -51,7 +52,15 @@ describe('structural block metadata', function()
       assert.equals('deref', use[B.MACRO_INVOCATION.OPERATOR].tk)
       local text = tree[9][B.LOCAL_DECLARATION.EXPS][1]
       assert.is_true(block.is_long_string(text))
-      assert.equals('hello', block.string_value(text))
+      assert.equals('[=[hello]=]', text.tk)
+      local nominal = tree[10][B.LOCAL_DECLARATION.DECL][1][1]
+      assert.equals('Namespace', nominal[B.NOMINAL_TYPE.NAME].tk)
+      assert.equals('Box', nominal[2].tk)
+      assert.equals('type_list', nominal[3].kind)
+      local dot = nominal[2][B.NOMINAL_TYPE_PART.DOT]
+      assert.equals('.', dot.kind)
+      assert.equals(nominal[2].y, dot.y)
+      assert.equals(nominal[2].x - 2, dot.x)
    end)
 
    it('preserves child metadata through quotes, splices, and clones', function()
@@ -64,7 +73,7 @@ describe('structural block metadata', function()
          end
          local macro maker!()
             local text = `[=[hello]=]`
-            assert(string_value(text) == "hello")
+            assert(text.tk == "[=[hello]=]")
             return `||: string -> $text`
          end
          const values = {1}

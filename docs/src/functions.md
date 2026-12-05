@@ -90,10 +90,9 @@ end
 local result = apply(3, x -> x + 1) -- x is an integer
 ````
 
-The value arguments supply context even when the callback appears first.
-Checking callbacks after those arguments does not change runtime evaluation
-order. Named function implementations and record methods can also obtain
-parameter types from an existing declaration of their signature.
+The other arguments can supply the types even when the callback comes first.
+Named functions and record methods can use parameter types from a prior
+declaration.
 
 Explicit parameter and return annotations take precedence. An anonymous
 function without a return annotation also uses its contextual return type;

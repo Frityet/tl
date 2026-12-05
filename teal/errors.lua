@@ -50,6 +50,7 @@ local errors = { Error = {}, ErrorContext = {} }
 
 
 
+
 function errors.new(msg)
    return { msg = msg }
 end
@@ -106,6 +107,7 @@ local wk = {
    ["debug"] = true,
    ["unread"] = true,
    ["inheritance"] = true,
+   ["macro"] = true,
 }
 errors.warning_kinds = wk
 

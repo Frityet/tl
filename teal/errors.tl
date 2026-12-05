@@ -15,6 +15,7 @@ local record errors
       "debug"
       "unread"
       "inheritance"
+      "macro"
    end
    warning_kinds: {WarningKind:boolean}
 
@@ -106,6 +107,7 @@ local wk <total>: {errors.WarningKind:boolean} = {
    ["debug"] = true,
    ["unread"] = true,
    ["inheritance"] = true,
+   ["macro"] = true,
 }
 errors.warning_kinds = wk
 

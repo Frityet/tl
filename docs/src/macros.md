@@ -24,6 +24,22 @@ local y = inc!(2)
 Here, `inc!` receives an expression AST and returns a new expression AST built
 from a quote.
 
+Use `global macro` at the top level of a file. To use the macro in another
+file, load its module with a top-level `require`. Then call the macro by name.
+
+````lua
+-- arithmetic.tl
+global macro twice!(value: Expression)
+   return `$value * 2`
+end
+````
+
+````lua
+-- main.tl
+local arithmetic = require("arithmetic")
+print(twice!(5)) -- 10
+````
+
 Macros can also be attached to records or interfaces using a top-level declaration:
 
 ````lua
@@ -73,7 +89,8 @@ m.double!(print("hi"))
 m.Helper.side!(print("there"))
 ````
 
-Macros that you import from another module are attached to the record, just as `macroexp`s are, so you must qualify it with the record name (which may be nested). 
+To export an attached macro, return its owner from the module. The owner can
+also be a record or interface nested under the returned type.
 
 ## Aliasing a macro
 
@@ -89,16 +106,8 @@ Use a string literal for a direct import. The compiler resolves the alias at
 compile time, and the import adds no Lua code. You can also use a module alias,
 as in `local macro double! = m.double!`.
 
-Use a parenthesized name to import a custom operator. The alias keeps the
-operator's fixity and precedence.
-
-````lua
-local macro f! = require("auxlib.format").f!
-local macro (|>)! = require("auxlib.tables").(|>)!
-
-local root = 8 |> math.sqrt
-print(f!"Square root {root:.2f}")
-````
+Use a parenthesized name to [import a custom operator](custom_operators.md#scope-and-macros).
+The alias keeps the operator's fixity and precedence.
 
 ## Invoking a macro
 
@@ -113,6 +122,33 @@ foo!{ key = "value" }
 
 Macros can appear in expression or statement positions, as long as the macro
 returns a compatible kind of block.
+
+### Macro warnings
+
+Call `warn(message)` in a macro body. The compiler reports a warning at the
+macro call and continues expansion. The CLI and language server use the
+`macro` warning category.
+
+````lua
+local macro old_value!()
+   warn("old_value! is deprecated")
+   return `42`
+end
+
+print(old_value!())
+````
+
+### Inspecting syntax with `code!`
+
+Pass one expression or statement to `code!` to get a table for that block.
+Read `kind` for the block kind and `tk` for the token text. Use numeric
+indices to read the child blocks.
+
+````lua
+local ex = code!(x + 5)
+print(ex.kind)  -- op_add
+print(ex[1].tk) -- x
+````
 
 ### Assignment targets
 
@@ -186,7 +222,29 @@ must be invoked as a standalone statement. Writing `local x = declare!()`
 does not turn the generated declaration into a value. These context errors
 are reported at the macro invocation before Lua is generated.
 
-### Declaration decorators
+Inside a macro quote, `$name` splices the macro argument named `name`:
+
+````lua
+local macro twice!(x: Expression)
+   return `$x + $x`
+end
+````
+
+For statement quotes, you can splice a `Statement` argument by putting `$name`
+on its own line (optional semicolon):
+
+````lua
+local macro insert!(s: Statement)
+   return ```
+      $s
+      print("after")
+   ```
+end
+````
+
+Each splice copies the block. Changes to the copy leave the argument intact.
+
+## Declaration decorators
 
 Put a macro name in angle brackets to pass a declaration to that macro.
 The expansion takes the place of the declaration. You can use a qualified
@@ -218,59 +276,29 @@ parameters. For example, `local function identity<decorate!><T>(x: T): T`
 declares a generic function. The same placement works for const functions,
 global functions, record functions, and methods.
 
-Separate decorators in the same clause with commas. Teal expands
-`function f<first!, second!>() end` as `first!(second!(function f() end))`, so
+For functions and types, separate decorators in the same clause with commas.
+Teal expands `function f<first!, second!>() end` as
+`first!(second!(function f() end))`, so
 the rightmost decorator runs first. Parenthesized arguments after `!` follow
 the declaration in the macro call. For example, `f<log!("read")>` passes the
 function declaration as the first argument and `"read"` as the second.
 
 Declare the macro parameter as `Statement` to accept the declaration block.
-The `async!` macro from `auxlib.async` uses `Statement | Expression` to accept
-a local function declaration or a function literal. The resulting function
-starts a task when called. See [async tasks](auxlib/async.md).
+
+### Decorators on local variables
+
+In a local declaration with several variables, put the decorator after the
+last name and before the type list or `=`. The macro receives the whole
+declaration as one `Statement`.
 
 ````teal
-local tasks = require("auxlib.async")
-local macro async! = tasks.async!
-
-local function fetch<async!>(id: integer): tasks.Task<string>
-   return tostring(id)
-end
-local fetch_default = async!(|| -> fetch(1):await())
+local a, b<var!>: integer, integer = 3, 4
 ````
 
-#### Object records
+Teal calls `var!` once with this statement.
 
 ````teal
-local Object = require("auxlib.Object")
-local macro object! = Object.object!
-
-local record A<object!> end
-assert(A.__name == "A" and A.__index == A)
-````
-
-`object!` implements `Object` and supplies the `where self.__name == "A"`
-predicate using the declared name. Use a plain `record is Object` when you
-want to write the predicate yourself. See [tagged records](auxlib/object.md).
-
-Inside a macro quote, `$name` splices the macro argument named `name`:
-
-````lua
-local macro twice!(x: Expression)
-   return `$x + $x`
-end
-````
-
-For statement quotes, you can splice a `Statement` argument by putting `$name`
-on its own line (optional semicolon):
-
-````lua
-local macro insert!(s: Statement)
-   return ```
-      $s
-      print("after")
-   ```
-end
+local a, b: integer, integer = 3, 4
 ````
 
 ## Building AST blocks directly
@@ -278,14 +306,21 @@ end
 The macro sandbox provides helpers for manual AST construction:
 
 - `block(kind)` creates a block of a given kind
+- `to_block(value)` returns a literal block for a string, number, boolean,
+  `nil`, or table. For a table, it converts each key and value to a block.
+  Each nested table gets a new literal block. A cyclic table causes a macro
+  error.
 - `BLOCK_INDEXES` gives numeric indices for block fields
 - `clone(b)` makes a deep copy of a block
-- `string_value(b)` returns a string block's contents between its delimiters,
-  preserving escape sequences
-- `parse_expression(source)` parses exactly one Teal expression from a string,
-  without executing it; its names are resolved and type-checked when the block
-  is spliced into the caller. Invalid expressions, expression lists and statement
-  sequences are rejected.
+
+Use `a .. b` to join statements in order. Each operand can be a single
+statement or a list of statements.
+
+`b:as_code()` returns the original source text when it is available. If the
+block has no source text, the method generates code from `b`.
+
+`b:as_table_block()` returns a table literal with the block's fields and
+numbered children. `code!` uses this method.
 
 Example:
 
@@ -433,15 +468,52 @@ local z = pipe!(3 | add(4) | double)
 print(z) -- prints 14
 ````
 
+### Making it into a real operator
+
+Define `|>` as an infix operator to write the same pipe without a `pipe!()`
+call. Put the operator in parentheses in the macro name.
+
+````lua
+local macro (|>)!(value: Expression, target: Expression): Operator<infix, shift, left>
+   if target.kind == "op_funcall" then
+      local call = clone(target)
+      table.insert(call[BLOCK_INDEXES.OP.E2], 1, value)
+      return call
+   end
+   return `($target)($value)`
+end
+
+-- Use add and double from the previous example.
+local z = 3 |> add(4) |> double
+print(z) -- 14
+````
+
+For `3 |> add(4)`, the macro copies the call and puts `3` before its other
+arguments. For `3 |> double`, it builds the call `double(3)`.
+
+The `Operator` annotation tells Teal how to read the expression.
+
+- `infix` puts the operator between two operands. Use `prefix` for one
+  operand after the operator, or `postfix` for one operand before it.
+- `shift` sets the precedence. Addition binds more tightly than `|>`, so
+  `1 + 2 |> double` passes `1 + 2` to `double`.
+- `left` groups a chain from left to right. Teal reads `a |> f |> g` as
+  `(a |> f) |> g`. Infix operators use `left` by default.
+
+Declare the operator before its first use. Teal expands it before type
+checking. You can also call the macro as `(|>)!(3, add(4))`. See
+[Custom operators](custom_operators.md) for the precedence table, scope
+rules, and import syntax.
+
 ## By-design limitations
 
 | Detail | Notes |
 | --- | --- |
-| Scope and import | `local macro` declarations are file-local. Attached macros (`macro Owner.name!`) can be imported through `require` aliases when their owner record or interface is the returned owner or nested under it. |
+| Scope and import | `local macro` declarations are file-local. Call a global macro by name in a file that loads its module with a top-level `require`. Attached macros (`macro Owner.name!`) can be imported through `require` aliases when their owner record or interface is the returned owner or nested under it. |
 | Compile-time only | Macros run before type checking, and their declarations produce no runtime code. |
 | Restricted environment | Macro bodies run in a sandbox with a limited standard library (no `require`, file I/O, or OS access beyond basic timing functions). |
 | Argument types are fixed | Annotate each parameter as `Statement`, `Expression`, or their union. These annotations apply to fixed parameters and varargs. |
-| Quotes are only valid inside macros | Backtick quotes and `$name` splices are rejected outside `local macro` bodies. |
+| Quotes are only valid inside macros | Use backtick quotes and `$name` splices in macro bodies. |
 | No macro calls inside macros | Macro bodies and both quote forms cannot invoke another macro, including custom operators and explicit operator macro calls. Use ordinary helper functions and construct the AST directly or quote built-in syntax. |
 | Invocation style | Use `owner.macro!()`. Method-style `owner:macro!()` is rejected. |
 | Statement args with top-level commas need a wrapper | When passing a statement argument like `local a, b = 1, 2`, wrap it in `do ... end` to avoid parsing ambiguity. |
@@ -458,6 +530,7 @@ Use `BLOCK_INDEXES` to access syntax attached to a block:
 | A native `const` | `LOCAL_DECLARATION.CONST` or `LOCAL_FUNCTION.CONST` |
 | Optional navigation | `OP.SAFE` |
 | Compound assignment | `ASSIGNMENT.OPERATOR` contains the full token, such as `+=` |
+| A dot in a qualified type name | The identifier after the dot has a `NOMINAL_TYPE_PART.DOT` child. |
 | A custom operator declaration or alias | `LOCAL_MACRO.OPERATOR` holds an `operator_spec` block |
 | An operator use or its generated grouping | `MACRO_INVOCATION.OPERATOR` or `PAREN.OPERATOR_GROUPING` |
 
@@ -505,6 +578,7 @@ local_declaration
 global_declaration
 identifier
 ...
+.
 :
 ;
 comment
@@ -513,6 +587,7 @@ paren
 macroexp
 local_macroexp
 local_macro
+global_macro
 macro_quote
 macro_var
 macro_invocation
@@ -745,36 +820,3 @@ FORNUM.STEP
 
 ARGUMENT.TYPE
 ````
-
-## Custom operators
-
-A parenthesized macro such as `(@)!` returning `Operator<infix, multiplicative>` declares an operator
-that expands through that macro. See [Custom operators](custom_operators.md)
-for named and symbolic spellings, fixities, precedence, scope, and imports.
-
-## Execution and reuse
-
-Macro functions execute on the compiler's LuaJIT host. The compiler emits quoted
-blocks directly as Lua constructors during macro compilation; public block and
-AST parsing APIs keep their existing representations. Every splice still clones
-its input, so changing a generated block does not change another invocation's
-argument.
-
-Repeated compilations can reuse a macro's compiled bytecode. This cache stores
-prototypes and immutable syntax snapshots, never executed macro results or live
-functions. Every compilation loads the prototype into a fresh sandbox and binds
-`parse_expression` to the current reader. Macro state therefore behaves the same
-on the first and subsequent compilations, and macros still execute on every
-invocation.
-
-A cache candidate is verified against the complete declaration syntax, including
-source positions, filename, parsing language, and sparse integer block children.
-Changing a declaration or its parsed operator structure invalidates that
-candidate. Retention is limited to 1,024 declarations and an estimated 8 MiB of
-syntax, bytecode, and table storage, with FIFO eviction. The cache is local to the
-compiler process and is never written to disk.
-
-Statement expansions and macro declaration removal use linear compaction rather
-than repeated insertion into the middle of a statement list. Macro-only imports
-are checked together; references from imports removed later in the file are
-subtracted before earlier imports are considered.

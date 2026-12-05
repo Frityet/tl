@@ -127,6 +127,13 @@ describe('LSP member completion', function()
       ]]))
    end)
 
+   it('completes a qualified type when the dot is on the next line', function()
+      assert.same({'Options'}, completions([[
+         local Types = require("completion_types")
+         local options: Types
+            .]], 'Op'))
+   end)
+
    it('lists parenthesized local and attached operator macros', function()
       local labels = completions([[
          local macro (@)!(a: Expression, b: Expression): Operator<infix, additive> return `$a + $b` end

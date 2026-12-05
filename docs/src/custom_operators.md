@@ -10,12 +10,9 @@ end
 local result = a @ b
 ````
 
-The compiler parses `a @ b` with multiplicative precedence and expands it
-through `(@)!` before type checking. The generated expression is
-`(utils.matmul(a, b))`; the declaration and the operator symbol do not appear
-in the emitted code. Expanded expressions receive normal Teal type checking.
-This works with every Lua generation target and needs no runtime operator
-library or LuaJIT syntax flag.
+Teal reads `a @ b` at multiplicative precedence, the same as `a * b`. It
+expands the operator to `utils.matmul(a, b)` before type checking. Custom
+operators work with all Lua targets.
 
 ## Names and symbols
 
@@ -68,10 +65,10 @@ weakest to strongest:
 | Group | Corresponding built-in operators |
 | --- | --- |
 | `conditional` | Below `or`, above the ternary `?:` expression |
-| `logical_or` or `disjunction` | `or`, `||`, `??` |
+| `logical_or` or `disjunction` | `or`, `\|\|`, `??` |
 | `logical_and` or `conjunction` | `and`, `&&` |
 | `comparison` or `relational` | `==`, `~=`, `!=`, `<`, `>`, `<=`, `>=`, `is` |
-| `bitwise_or` | `|` |
+| `bitwise_or` | `\|` |
 | `bitwise_xor` | Binary `~` |
 | `bitwise_and` | `&` |
 | `shift` | `<<`, `>>`, `~>>` |
@@ -142,16 +139,11 @@ operators or explicit `(operator)!(...)` calls. Use ordinary helper functions
 within a macro body and build the resulting AST directly or quote built-in
 expressions. Supplied arguments can still be forwarded or spliced.
 
-The usual macro rules control operand evaluation: the returned syntax determines
-evaluation order, duplication, and short-circuiting. For example, the call expansion in the
-first example evaluates each operand once, while the illustrative `squared`
-expansion duplicates its operand.
+The returned syntax controls when operands run. Each use of a spliced
+operand can evaluate it again.
 
-Attached operator macros can be exported through records or interfaces like
-other attached macros. A qualified declaration keeps its spelling inactive;
-bind it with `local macro` to activate it, even in the declaring file. This
-allows different records to export implementations of the same spelling.
-Import one explicitly to activate it:
+Attach an operator macro to a record or interface to export it. Use a
+`local macro` alias to activate the operator, even in the file that declares it.
 
 ````lua
 -- matrix_operators.tl

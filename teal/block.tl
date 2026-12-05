@@ -44,6 +44,7 @@ local record block
       "identifier"
       "cast"
       "..."
+      "."
       ":"
       ";"
       "comment"
@@ -52,6 +53,7 @@ local record block
       "macroexp"
       "local_macroexp"
       "local_macro"
+      "global_macro"
       "macro_quote"
       "macro_var"
       "macro_invocation"
@@ -131,7 +133,14 @@ local record block
       kind: BlockKind
       yend: integer
       xend: integer
-      qualifier_dots: {Token} -- nominal types
+      as_code: function(Block): string
+      as_table_block: function(Block): Block
+      metamethod __concat: function(Block, Block): Block
+   end
+
+   record Source
+      text: string
+      lines: {integer}
    end
 
    enum BlockLang
@@ -144,13 +153,13 @@ local record block
 
    BLOCK_INDEXES: {string : {string : integer}}
    BLOCK_KINDS: {string : boolean}
+   metatable: metatable<Block>
    macro_parameter_kind: function(Block): string
    child_limit: function(Block): integer
    is_long_string: function(Block): boolean
-   string_value: function(Block): string
 end
 
-local BLOCK_INDEXES <const> = {
+local BLOCK_INDEXES <const>: {string: {string: integer}} = {
    PRAGMA = {
       KEY = 1,
       VALUE = 2,
@@ -231,6 +240,7 @@ local BLOCK_INDEXES <const> = {
       IMPORT_ALIAS = 7,
       TARGET = 8,
       OPERATOR = 9,
+      INTERPOLATION = 10,
    },
    LOCAL_MACROEXP = {
       NAME = 1,
@@ -357,6 +367,9 @@ local BLOCK_INDEXES <const> = {
    NOMINAL_TYPE = {
       NAME = 1,
    },
+   NOMINAL_TYPE_PART = {
+      DOT = 1,
+   },
    TYPEOF_TYPE = {
       EXP = 1,
    },
@@ -409,6 +422,7 @@ local BLOCK_KINDS <total>: {block.BlockKind: boolean} = {
    ["identifier"] = true,
    ["cast"] = true,
    ["..."] = true,
+   ["."] = true,
    [":"] = true,
    [";"] = true,
    ["comment"] = true,
@@ -417,6 +431,7 @@ local BLOCK_KINDS <total>: {block.BlockKind: boolean} = {
    ["macroexp"] = true,
    ["local_macroexp"] = true,
    ["local_macro"] = true,
+   ["global_macro"] = true,
    ["macro_quote"] = true,
    ["macro_var"] = true,
    ["macro_invocation"] = true,
@@ -488,6 +503,7 @@ local BLOCK_KINDS <total>: {block.BlockKind: boolean} = {
    ["question"] = true
 }
 
+BLOCK_INDEXES.GLOBAL_MACRO = BLOCK_INDEXES.LOCAL_MACRO
 block.BLOCK_INDEXES = BLOCK_INDEXES
 block.BLOCK_KINDS = BLOCK_KINDS as {string: boolean}
 
@@ -533,21 +549,168 @@ function block.is_long_string(b: block.Block): boolean
    return b.kind == "string" and b.tk and b.tk:match("^%[=*%[") ~= nil
 end
 
-function block.string_value(b: block.Block): string
-   if not b or b.kind ~= "string" or not b.tk then
-      return nil
-   end
-   local text = b.tk
-   local first = text:sub(1, 1)
-   if first == '"' or first == "'" then
-      return text:sub(2, -2)
-   end
-   local opening = text:match("^%[=*%[")
-   if opening then
-      local start = #opening + 1
-      return text:sub(start, -start)
-   end
-   return text
+local type Block = block.Block
+local type BlockKind = block.BlockKind
+local type Source = block.Source
+
+function block.is_macro_declaration(kind: BlockKind): boolean
+   return kind == "local_macro" or kind == "global_macro"
 end
+
+function block.is_statement(kind: BlockKind): boolean
+   return kind == "statements" or kind == "op_funcall" or kind == "typeof_expression" or
+          kind == "assignment" or kind == "local_declaration" or kind == "global_declaration" or
+          kind == "return" or kind == "if" or kind == "while" or kind == "fornum" or kind == "forin" or
+          kind == "do" or kind == "repeat" or kind == "local_function" or kind == "global_function" or
+          kind == "record_function" or kind == "newtype" or kind == "pragma" or
+          kind == "local_type" or kind == "global_type" or kind == "goto" or kind == "label" or
+          kind == "break" or kind == "continue" or kind == ";" or kind == "comment" or kind == "hashbang" or
+          kind == "local_macroexp" or block.is_macro_declaration(kind)
+end
+
+local record SourceRange
+   source: Source
+   first: integer
+   last: integer
+end
+
+local source_ranges: {Block: SourceRange} = setmetatable({}, { __mode = "k" })
+
+function block.new_source(input: string): Source
+   local lines = {1}
+   for offset in input:gmatch("\n()") do
+      lines[#lines + 1] = offset as integer
+   end
+   return { text = input, lines = lines }
+end
+
+function block.set_source_range(b: Block, source: Source, first: Token, last: Token)
+   local start_line = source and first and source.lines[first.y]
+   local end_line = source and last and source.lines[last.y]
+   if start_line and end_line then
+      source_ranges[b] = {
+         source = source,
+         first = start_line + math.max(first.x, 1) - 1,
+         last = end_line + math.max(last.x, 1) + #last.tk - 2,
+      }
+   end
+end
+
+function block.copy_source_range(from: Block, to: Block)
+   source_ranges[to] = source_ranges[from]
+end
+
+function block.source_text(b: Block): string
+   local range = source_ranges[b]
+   if range then
+      return range.source.text:sub(range.first, range.last)
+   end
+end
+
+function block.set_source_text(b: Block, text: string)
+   source_ranges[b] = text and { source = { text = text }, first = 1, last = #text } or nil
+end
+
+-- Resolve these lazily because AST lowering and generation also use blocks.
+local load_module: function(string): any = require
+local record BlockMethods
+   as_code: function(Block): string
+   as_table_block: function(Block): Block
+end
+local methods: BlockMethods = {}
+
+methods.as_code = function(b: Block): string
+   local source = block.source_text(b)
+   if source then return source end
+   if b.kind == "comment" or b.kind == "hashbang" or b.kind == ";" or b.kind == "." then return b.tk end
+   if b.kind == "statements" then
+      local lines: {string} = {}
+      for _, child in ipairs(b) do
+         lines[#lines + 1] = methods.as_code(child)
+      end
+      return table.concat(lines, "\n")
+   end
+   local ast = load_module("teal.ast") as {string: function(Block): any}
+   local generator = load_module("teal.gen.lua_generator") as {string: function(any, string, {string: boolean}): string}
+   return generator.generate(ast.lower_block(b), "5.4", {
+      preserve_indent = true,
+      preserve_hashbang = true,
+   })
+end
+
+local block_mt: metatable<Block>
+
+local function table_block(b: Block, seen: {Block: boolean}): Block
+   assert(not seen[b], "cannot convert a cyclic block to a table block")
+   seen[b] = true
+   local function at(kind: BlockKind, tk: string): Block
+      return setmetatable({ kind = kind, tk = tk, f = b.f, y = b.y, x = b.x, yend = b.yend, xend = b.xend }, block_mt)
+   end
+   local tbl = at("literal_table", "{")
+   local function add_field(key: Block, value: Block)
+      local item = at("literal_table_item", "[")
+      item[BLOCK_INDEXES.LITERAL_TABLE_ITEM.KEY] = key
+      item[BLOCK_INDEXES.LITERAL_TABLE_ITEM.VALUE] = value
+      tbl[#tbl + 1] = item
+   end
+   local function add_metadata(key: string, value: string | integer)
+      if value ~= nil then
+         local key_block = at("string", string.format("%q", key))
+         if value is string then
+            add_field(key_block, at("string", (string.format("%q", value):gsub("\\\n", "\\n"))))
+         else
+            add_field(key_block, at("integer", tostring(value)))
+         end
+      end
+   end
+   add_metadata("kind", b.kind)
+   add_metadata("tk", b.tk)
+   add_metadata("f", b.f)
+   add_metadata("y", b.y)
+   add_metadata("x", b.x)
+   add_metadata("yend", b.yend)
+   add_metadata("xend", b.xend)
+
+   local indexes: {integer} = {}
+   for index in pairs(b as {integer | string: any}) do
+      if index is integer then indexes[#indexes + 1] = index end
+   end
+   table.sort(indexes)
+   for _, index in ipairs(indexes) do
+      add_field(at("integer", tostring(index)), table_block(b[index], seen))
+   end
+   seen[b] = nil
+   return tbl
+end
+
+methods.as_table_block = function(b: Block): Block
+   return table_block(b, {})
+end
+
+block_mt = {
+   __index = methods,
+   __tostring = function(b: Block): string
+      return (b.f or "@macro") .. ":" .. (b.y or 1) .. ":" .. (b.x or 1) .. " " .. b.kind
+   end,
+   __concat = function(left: Block, right: Block): Block
+      assert(left is Block and right is Block and block.is_statement(left.kind) and block.is_statement(right.kind),
+         "only statement blocks can be concatenated")
+      local result: Block = setmetatable({
+         kind = "statements", tk = "", f = left.f, y = left.y, x = left.x, yend = right.yend, xend = right.xend,
+      }, block_mt)
+      local function append(b: Block)
+         if b.kind == "statements" then
+            for _, child in ipairs(b) do result[#result + 1] = child end
+         else
+            result[#result + 1] = b
+         end
+      end
+      append(left)
+      append(right)
+      return result
+   end,
+}
+
+block.metatable = block_mt
 
 return block

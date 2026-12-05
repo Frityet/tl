@@ -31,7 +31,7 @@ the LuaRocks-installed binaries are not in your `$PATH`).
 
 Use `--gen-target` to select the Lua version for the generated code. Use
 `--gen-target=luajit` to use the LuaJIT 3.0 syntax extensions. See the
-[syntax and lowering guide](docs/src/luajit_extensions.md).
+[LuaJIT syntax extensions guide](docs/src/luajit_extensions.md).
 
 ### With Xmake
 
@@ -39,9 +39,8 @@ Put LuaJIT 2.1 or later on your path. Install the compiler's LuaRocks
 dependencies for that LuaJIT installation with `luarocks make --only-deps`.
 
 ````sh
-xmake build tl         # Build the compiler and its Lua API bundles
+xmake build tl
 xmake run tl --version
-xmake build tl.auxlib  # Build the auxlib Lua modules
 ````
 
 To use the compiler in another Xmake project, include this repository and
@@ -53,7 +52,6 @@ includes("vendor/tl")
 target("app")
    set_kind("phony")
    add_rules("tl")
-   add_deps("tl.auxlib")
    set_values("tl.root", "src")
    add_files("src/**.tl")
    on_run(function(target)
@@ -61,19 +59,10 @@ target("app")
    end)
 ````
 
-The rule reads your `tlconfig.lua` and generates Lua under the target's
-Xmake-generated directory. It preserves paths relative to `tl.root`,
-which defaults to the directory that defines the target. Use
-`add_values("tl.includedirs", "types")` for additional Teal search directories.
-With `add_deps("tl.auxlib")`, Teal can resolve imports such as
-`require("auxlib.tables")` and macros from `auxlib.Object`. For `xmake run`,
-the rule adds the compiled modules from the target and its dependencies to
-`LUA_PATH`. The optional `auxlib.async.luv` and `auxlib.database.sqlite`
-adapters require `luv` and `lsqlite3` respectively when loaded.
-
-The [Auxlib documentation](docs/src/auxlib/index.md) lists the modules with
-examples and API details. The [CI job report](example/showcase.tl) shows
-`auxlib.argparse` in a complete script.
+The rule reads `tlconfig.lua`. It keeps paths relative to `tl.root`, which
+defaults to the directory that defines the target. Use
+`add_values("tl.includedirs", "types")` to add a Teal search directory.
+See [Auxlib setup](docs/src/auxlib/index.md#use-auxlib-with-xmake).
 
 ## Running
 
@@ -88,52 +77,10 @@ Once `tl` is in your path, there are a few subcommands:
   generate a `module.lua` file in plain Lua with all type annotations
   stripped.
 * `tl warnings` lists compiler warning categories.
-* `tl lsp [--stdio]` runs Teal's Language Server Protocol server over standard
-  input and output. It provides compiler-backed push and pull diagnostics,
-  macro-aware completion and hover, resolved definitions, references and rename,
-  document/workspace symbols, semantic tokens, inlay hints, inline values,
-  signature help, selection and folding ranges, linked editing, call and type
-  hierarchy, document links and colors, code lenses/actions, TealDoc-enriched
-  hover/completion/signature help, formatting and the
-  `tl.check` / `tl.generate` editor commands. It reloads `tlconfig.lua` from the
-  workspace root supplied by the editor and caches its workspace file manifest
-  in `.cache/tl-lsp/workspace-index.paths`.
+* `tl lsp --stdio` starts the language server. Use this command in your
+  editor's Teal configuration. See [language server settings](docs/src/compiler_options.md#language-server).
 
-Put TealDoc comments next to declarations. Start with `---`. Continue with
-`--` or `---`, or use a `--[[-- ... ]]--` block. Hover shows the original
-Markdown and renders tags such as `@param` and `@return`. The server follows
-macro aliases to their definitions. You can hover over each character of an
-operator. The server reads open buffers before it reads files on disk.
-[TealDoc comment syntax](https://github.com/teal-language/tealdoc#tealdoc-comments)
-
-LSP features can be disabled per project in `tlconfig.lua`:
-
-````lua
-return {
-   lsp = {
-      inlay_hints = false,
-      -- Coalesce pushed diagnostics for up to this many milliseconds per batch (default: 35).
-      diagnostics_debounce_ms = 35,
-      -- Enable workspace diagnostic requests (default: true).
-      workspace_diagnostics = true,
-      semantic_highlighting = false,
-      workspace_index = false,
-      cache = false,
-   },
-}
-````
-
-The available switches are `diagnostics`, `completion`, `hover`, `definitions`,
-`references`, `rename`, `symbols`, `semantic_highlighting`, `inlay_hints`,
-`inline_values`, `formatting`, `folding_ranges`, `selection_ranges`,
-`document_links`, `linked_editing`, `document_colors`, `code_lens`,
-`code_actions`, `call_hierarchy`, `type_hierarchy`, `monikers`,
-`workspace_index`, and `cache`. All default to enabled.
-Set `workspace_diagnostics = false` to disable advertising workspace diagnostic
-requests. These requests cover documents currently known to the server.
-Editors that support pulling diagnostics choose when to request them.
-
-`tl` also supports some [compiler options](https://teal-language.org/book/latest/compiler_options.html).
+`tl` also supports some [compiler options](docs/src/compiler_options.md).
 These can either be specified on the command line or inside a tlconfig.lua file at the root of your project.
 
 ### Building projects with Cyan
@@ -160,9 +107,6 @@ compile `.tl` files on-the-fly.
 You can read the [rendered documentation](https://teal-language.org/book/) online;
 it can also be generated locally from the files in the [docs/](docs/) folder
 of this repository.
-
-See [reader, parser, and macro performance](docs/src/frontend_performance.md)
-for the frontend changes, compatibility checks, and stage benchmarks.
 
 ## Type definitions
 

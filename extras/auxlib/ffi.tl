@@ -161,8 +161,17 @@ macro Bindings.ffi!(declaration: Statement): Statement
       size_t = {"size_t", "integer | userdata"}, ptrdiff_t = {"ptrdiff_t", "integer | userdata"},
       float = {"float", "number"}, double = {"double", "number"}, bool = {"_Bool", "boolean"},
    }
+   local types = {
+      integer = (`nil as integer`)[B.OP.E2],
+      number = (`nil as number`)[B.OP.E2],
+      boolean = (`nil as boolean`)[B.OP.E2],
+      userdata = (`nil as userdata`)[B.OP.E2],
+      ["integer | userdata"] = (`nil as integer | userdata`)[B.OP.E2],
+      ["userdata | nil"] = (`nil as userdata | nil`)[B.OP.E2],
+      ["string | userdata | nil"] = (`nil as string | userdata | nil`)[B.OP.E2],
+   }
    local function type_node(text)
-      return parse_expression("nil as " .. text)[B.OP.E2]
+      return clone(types[text])
    end
 
    local function pointer_type(parameter, is_string)

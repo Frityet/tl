@@ -1,22 +1,33 @@
 # Auxlib
 
-Auxlib provides Teal modules for common application tasks. From a Teal
-checkout, use `./tl check example.tl` or `./tl run example.tl` with the
-examples in this section. In Xmake, add `add_deps("tl.auxlib")` to the target
-that uses the modules.
+From a Teal checkout, run the examples with `./tl run example.tl` or check
+them with `./tl check example.tl`.
 
 When you run generated Lua directly, put the compiled auxlib modules on
-`package.path`. Macros expand during Teal compilation. The `luv` and SQLite
-adapters also need their native Lua packages at run time.
+`package.path`. Install the runtime packages listed in the
+[`luv`](async/luv.md) and [SQLite](database/sqlite.md) guides if you use
+those adapters.
+
+## Use Auxlib with Xmake
+
+Add `add_deps("tl.auxlib")` to the target that uses Auxlib. The target must
+use the `tl` rule. Use `xmake run` to run the target with its compiled
+dependencies. To build the Auxlib modules separately, run:
+
+````sh
+xmake build tl.auxlib
+````
+
+## Modules
 
 | Module | Use |
 | --- | --- |
 | [`auxlib.argparse`](argparse.md) | Parse command-line arguments and generate help. |
-| [`auxlib.async`](async.md) | Schedule coroutine tasks and wait for their results. |
-| [`auxlib.async.frame`](async_frame.md) | Advance a scheduler with frame deltas. |
-| [`auxlib.async.luv`](async_luv.md) | Run a scheduler on the `luv` event loop. |
-| [`auxlib.database`](database.md) | Query a database through a provider. |
-| [`auxlib.database.sqlite`](database_sqlite.md) | Open a SQLite connection with `lsqlite3`. |
+| [`auxlib.async`](async/index.md) | Schedule coroutine tasks and wait for their results. |
+| [`auxlib.async.frame`](async/frame.md) | Advance a scheduler with frame deltas. |
+| [`auxlib.async.luv`](async/luv.md) | Run a scheduler on the `luv` event loop. |
+| [`auxlib.database`](database/index.md) | Query a database through a provider. |
+| [`auxlib.database.sqlite`](database/sqlite.md) | Open a SQLite connection with `lsqlite3`. |
 | [`auxlib.ffi`](ffi.md) | Declare typed bindings for LuaJIT FFI. |
 | [`auxlib.format`](format.md) | Interpolate Teal expressions in strings. |
 | [`auxlib.math`](math.md) | Clamp, interpolate, and ease numeric values. |

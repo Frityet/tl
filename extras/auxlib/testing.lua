@@ -562,7 +562,8 @@ local function tap_case(result, index, write, traces)
    local text = tostring((ok)) .. " " .. tostring((index)) .. " - " .. tostring((tap_text(result.full_name)))
    if status == "skip" or status == "todo" then
       local directive = status == "skip" and "SKIP" or "TODO"
-      text = text .. " # " .. tostring((directive)) .. " " .. tostring((tap_text(result.reason or '')))
+      local reason = result.reason or ""
+      text = text .. " # " .. tostring((directive)) .. " " .. tostring((tap_text(reason)))
    end
    write(text)
    if status == "fail" then
@@ -640,8 +641,10 @@ local function reporter(name, total, options)
          local marker = pretty and paint(marks.color, marks.icon) or marks.word
          local reason = result.reason
          local reason_text = reason and ("  " .. escape_control(reason)) or ""
-         local timing = options.timings and string.format("  %.2f ms", (result.seconds * 1000)) or ""
-         write("  " .. tostring((marker)) .. " " .. tostring((escape_control(result.name))) .. tostring((paint('2', reason_text .. timing))))
+         local milliseconds = result.seconds * 1000
+         local timing = options.timings and string.format("  %.2f ms", (milliseconds)) or ""
+         local details = reason_text .. timing
+         write("  " .. tostring((marker)) .. " " .. tostring((escape_control(result.name))) .. tostring((paint('2', details))))
          if result.status ~= "fail" then return end
 
          local rows = diagnostics(result, traces)
@@ -653,7 +656,8 @@ local function reporter(name, total, options)
             local value = escape_control(row.value)
             if label == "Expected" then value = paint("32", value) end
             if label == "Actual" then value = paint("31", value) end
-            write("    " .. tostring((paint('2', stem))) .. " " .. tostring((label)) .. tostring((string.rep(' ', width - #label))) .. "  " .. tostring((value)))
+            local padding = width - #label
+            write("    " .. tostring((paint('2', stem))) .. " " .. tostring((label)) .. tostring((string.rep(' ', padding))) .. "  " .. tostring((value)))
          end
       end,
       finish = function(summary)
@@ -670,7 +674,10 @@ local function reporter(name, total, options)
          if summary.todo > 0 then count("todo", summary.todo, "todo") end
          counts[#counts + 1] = tostring((summary.total)) .. " total"
          if summary.filtered > 0 then counts[#counts + 1] = tostring((summary.filtered)) .. " filtered" end
-         if options.timings then counts[#counts + 1] = string.format("%.2f ms CPU", (summary.seconds * 1000)) end
+         if options.timings then
+            local milliseconds = summary.seconds * 1000
+            counts[#counts + 1] = string.format("%.2f ms CPU", (milliseconds))
+         end
          local rule = pretty and paint(summary.failed > 0 and "31" or "36", string.rep("━", 44)) or string.rep("-", 44)
          write(rule)
          write("  " .. table.concat(counts, pretty and "  ·  " or "  |  "))
@@ -710,6 +717,10 @@ function Testing.Suite:run(options)
    output.finish(summary)
    return summary
 end
+
+
+
+
 
 
 

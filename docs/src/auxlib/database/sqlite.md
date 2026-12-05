@@ -1,7 +1,7 @@
 # SQLite with `auxlib.database.sqlite`
 
 `sqlite.open(filename)` opens a SQLite database using the native `lsqlite3`
-Lua module. It returns a [`database.Connection`](database.md#connection-methods)
+Lua module. It returns a [`database.Connection`](index.md#connection-methods)
 that owns the SQLite handle. Use `":memory:"` for a database that lasts for
 the life of the connection.
 

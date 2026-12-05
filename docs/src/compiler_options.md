@@ -49,7 +49,7 @@ Diagnostics are grouped into four packs:
 | Pack | What it checks |
 | ---- | -------------- |
 | `teal` | Risky casts, redundant or impossible type checks, and `typeof!` usage. |
-| `lua` | Common Lua bugs such as truthiness pitfalls, bad loops, and legacy Lua 5.1 functions. |
+| `lua` | Lua checks for truthiness, loop bounds, and older standard library functions. |
 | `luajit` | Loop and performance hints for LuaJIT. |
 | `luajit-ffi` | Common mistakes and performance hints when using LuaJIT's FFI. |
 
@@ -82,10 +82,42 @@ Each entry sets a rule's level:
 * `"error"`, `"warning"`, `"info"`, or `"hint"` - enable the rule at that level.
 * `all` - set a default for the whole pack (individual rules override it).
 
-Diagnostics at the `"error"` level make `tl check` fail with a non-zero exit
-code. Enabling any `luajit` or `luajit-ffi` rule automatically checks your code
-for LuaJIT even if `gen_target` is `"5.1"`; you can also set `diagnostic_target`
-explicitly.
+Diagnostics at the `"error"` level make `tl check` exit with a nonzero status.
+If you enable a `luajit` or `luajit-ffi` rule, Teal checks for LuaJIT by default.
+Use `diagnostic_target` to choose the target for these checks.
+
+### Language server
+
+Set your editor's Teal language server command to `tl lsp --stdio`.
+The server reads `tlconfig.lua` from the workspace root sent by the editor.
+To turn off a feature for a project, set its option to `false`.
+
+````lua
+return {
+   lsp = {
+      inlay_hints = false,
+      semantic_highlighting = false,
+   },
+}
+````
+
+These options default to `true`:
+
+| Purpose | Options |
+| --- | --- |
+| Diagnostics and editing | `diagnostics`, `completion`, `hover`, `formatting`, `code_actions`, `linked_editing` |
+| Navigation | `definitions`, `references`, `rename`, `symbols`, `call_hierarchy`, `type_hierarchy`, `document_links`, `monikers` |
+| Display | `semantic_highlighting`, `inlay_hints`, `inline_values`, `folding_ranges`, `selection_ranges`, `document_colors`, `code_lens` |
+| Workspace | `workspace_diagnostics`, `workspace_index`, `cache` |
+
+Set `workspace_diagnostics = false` to tell the editor to request diagnostics
+for individual files.
+`diagnostics_debounce_ms` sets the delay for pushed diagnostics. The default is
+35 milliseconds.
+
+Add [TealDoc comments](https://github.com/teal-language/tealdoc#tealdoc-comments)
+next to declarations to show documentation in the editor. Start a comment with
+`---`. Use tags such as `@param` and `@return` to describe a function.
 
 ### Generated code
 

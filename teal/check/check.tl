@@ -131,6 +131,11 @@ function check.check(ast: Node, env: Env, filename: string, syntax_errors?: {Err
 
    local self = Context.new(env, filename)
    self.has_syntax_errors = syntax_errors and #syntax_errors > 0
+   if ast.macro_warnings then
+      for _, warning in ipairs(ast.macro_warnings) do
+         table.insert(self.errs.warnings, warning)
+      end
+   end
 
    local visit_node, visit_type = patch_visitors(visit_node, extension_type_after)
    if env.opts.run_internal_compiler_checks then

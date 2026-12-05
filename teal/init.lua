@@ -289,7 +289,7 @@ function Input:check(module_name)
       return nil, {
          syntax_errors = parse_error,
          type_errors = {},
-         warnings = {},
+         warnings = (parse_tree.ast).macro_warnings or {},
       }
    end
 
@@ -318,7 +318,7 @@ function TokenList:parse()
    local ast, required_modules = parser.parse_program(self.tokens, errs, self.filename)
 
    if #errs > 0 and not self.env.keep_going then
-      environment.register_failed(self.env, self.filename, errs)
+      environment.register_failed(self.env, self.filename, errs, (ast).macro_warnings)
    end
 
    return setmetatable({

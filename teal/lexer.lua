@@ -49,6 +49,24 @@ local lexer = { Comment = {}, Token = {} }
 
 
 
+
+
+lexer.sources = setmetatable({}, { __mode = "k" })
+
+function lexer.string_contents(tk)
+   if not tk then return nil end
+   local first = tk:sub(1, 1)
+   if first == '"' or first == "'" then
+      return tk:sub(2, -2)
+   end
+   local opening = tk:match("^%[=*%[")
+   if opening then
+      local start = #opening + 1
+      return tk:sub(start, -start)
+   end
+   return tk
+end
+
 do
 
 
@@ -904,6 +922,7 @@ do
       end
       table.insert(tokens, { x = x + 1, y = y, tk = "$EOF$", kind = "$EOF$", comments = comments })
 
+      lexer.sources[tokens] = input
       return tokens, errs
    end
 end

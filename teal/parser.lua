@@ -47,10 +47,11 @@ parser.node_at = ast.node_at
 parser.lang_heuristic = ast.lang_heuristic
 
 function parser.parse(input, filename, parse_lang)
-   local block_ast, read_errs = reader.read(input, filename, parse_lang)
+   local block_ast, read_errs, warnings = reader.read(input, filename, parse_lang, nil, nil, nil, nil, true)
    read_errs = read_errs or {}
 
-   local ast_nodes, parse_errs, required = ast.parse_blocks(block_ast, filename, parse_lang)
+   local ast_nodes, parse_errs, required = ast.parse_blocks(block_ast, filename, parse_lang);
+   (ast_nodes).macro_warnings = warnings
    for _, e in ipairs(parse_errs) do
       table.insert(read_errs, e)
    end
@@ -60,8 +61,9 @@ end
 
 function parser.parse_program(tokens, errs, filename, parse_lang)
    errs = errs or {}
-   local block_ast = reader.read_program(tokens, errs, filename, parse_lang)
-   local ast_nodes, parse_errs, required = ast.parse_program_block(block_ast, filename or "input", parse_lang)
+   local block_ast, warnings = reader.read_program(tokens, errs, filename, parse_lang, nil, nil, nil, nil, nil, true)
+   local ast_nodes, parse_errs, required = ast.parse_program_block(block_ast, filename or "input", parse_lang);
+   (ast_nodes).macro_warnings = warnings
    for _, e in ipairs(parse_errs) do
       table.insert(errs, e)
    end

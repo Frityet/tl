@@ -8,29 +8,29 @@ like the # operator and the use of the `table` standard library.
 Arrays are described with curly brace notation, and can be denoted via
 declaration or initialization:
 
-````lua
+```lua
 local values: {number}
 local names = {"John", "Paul", "George", "Ringo"}
-````
+```
 
 Note that values was initialized to nil. To initialize it with an empty table,
 you have to do so explicitly:
 
-````lua
+```lua
 local prices: {number} = {}
-````
+```
 
 Creating empty tables to fill an array is so common that Teal includes a naive
 inference logic to support determining the type of empty tables with no
 declaration. The first array assignment to an empty table, reading the code
 top-to-bottom, determines its type. So this works:
 
-````lua
+```lua
 local lengths = {}
 for i, n in ipairs(names) do
    table.insert(lengths, #n) -- this makes the  lengths table a {number}
 end
-````
+```
 
 Note that this works even with library calls. If you make assignments of
 conflicting types, the tl compiler will tell you in its error message from
@@ -50,11 +50,11 @@ need to deal with heterogeneous arrays, you will have to use the cast operator
 use `as`, Teal will accept whatever type you use, meaning that it can also hide
 incorrect usage of data:
 
-````lua
+```lua
 local sizes: {number} = {34, 36, 38}
 sizes[#sizes + 1] = true as number -- this does not perform a conversion! it will just stop tl from complaining!
 local sum = 0
 for i = 1, #sizes do
    sum = sum + sizes[i] -- will crash at runtime!
 end
-````
+```

@@ -4,6 +4,7 @@ tldebug.stop_tracing(true, true)
 
 
 local reader = require("teal.block")
+local string_contents = require("teal.lexer").string_contents
 local BLOCK_INDEXES = reader.BLOCK_INDEXES
 local type Block = reader.Block
 local type BlockLang = reader.BlockLang
@@ -141,6 +142,7 @@ local record Node
    hashbang: string
 
    unattached_comments: {Comment}
+   macro_warnings: {Error}
 
    is_longstring: boolean
 
@@ -594,6 +596,7 @@ local comment_node_kinds: {string:boolean} = {
    ["global_type"] = true,
    ["local_macroexp"] = true,
    ["local_macro"] = true,
+   ["global_macro"] = true,
 }
 
 local function comment_block_to_comment(cb: Block): Comment
@@ -764,16 +767,16 @@ local function quote_string(value: string): string
    return (string.format("%q", value):gsub("\\\n", "\\n"))
 end
 
-local function emit_quote(state: ParseState, b: Block, out: {string})
+local function emit_quote(state: ParseState, b: Block, out: {string}): boolean
    if b.kind == "macro_invocation" then
       fail(state, b, "macro invocations cannot appear inside macro quotes")
       out[#out + 1] = "{}"
-      return
+      return false
    elseif b.kind == "macro_var" then
       local name_block = b[BLOCK_INDEXES.MACRO_VAR.NAME]
       local name = name_block and name_block.tk or ""
       out[#out + 1] = "clone(" .. name .. "," .. quote_string(name) .. ")"
-      return
+      return true
    end
 
    out[#out + 1] = "{kind=" .. quote_string(b.kind)
@@ -797,11 +800,13 @@ local function emit_quote(state: ParseState, b: Block, out: {string})
       end
    end
    table.sort(keys)
+   local has_splice = false
    for _, key in ipairs(keys) do
       out[#out + 1] = ",[" .. tostring(key) .. "]="
-      emit_quote(state, b[key], out)
+      if emit_quote(state, b[key], out) then has_splice = true end
    end
    out[#out + 1] = "}"
+   return has_splice
 end
 
 parse_expression = function(state: ParseState, block: Block): Node
@@ -891,7 +896,7 @@ parse_expression = function(state: ParseState, block: Block): Node
       node.e2 = parse_expression(state, block[2]) or new_node(state, block, "error_node")
       node.e3 = parse_expression(state, block[3]) or new_node(state, block, "error_node")
    elseif kind == "string" then
-      node.conststr = reader.string_value(block)
+      node.conststr = string_contents(block.tk)
       node.is_longstring = reader.is_long_string(block)
    elseif kind == "number" or kind == "integer" then
       node.kind = kind as NodeKind
@@ -976,8 +981,13 @@ parse_expression = function(state: ParseState, block: Block): Node
       end
       local inner = block[BLOCK_INDEXES.MACRO_QUOTE.BLOCK]
       if state.compact_macro_quotes then
-         local out: {string} = {}
-         emit_quote(state, inner, out)
+         local out = { "__teal_block(" }
+         local has_splice = emit_quote(state, inner, out)
+         local source = not has_splice and reader.source_text(inner)
+         if source then
+            out[#out + 1] = "," .. quote_string(source)
+         end
+         out[#out + 1] = ")"
          local quote = new_node(state, block, "macro_quote")
          quote.macro_quote_code = table.concat(out)
          return quote
@@ -1038,7 +1048,7 @@ local function parse_newtype(state: ParseState, block: Block): Node
                elseif value_block and value_block.tk then
                   local value_str = value_block.tk
                   if value_block.kind == "string" then
-                     value_str = reader.string_value(value_block) or value_str
+                     value_str = string_contents(value_str)
                   elseif value_str:match('^".*"$') or value_str:match("^'.*'$") then
                      value_str = value_str:sub(2, -2)
                   end
@@ -1416,6 +1426,8 @@ parse_fns.local_macro = function(state: ParseState, block: Block): Node
    return fn
 end
 
+parse_fns.global_macro = parse_fns.local_macro
+
 function block_to_constructor(state: ParseState, block: Block): Node
    if not block then return nil end
 
@@ -1766,13 +1778,8 @@ parse_block = function(state: ParseState, block: Block): Node
    end
 end
 
-local function parse_root(input: Block, filename: string, parse_lang: ParseLang, compact_macro_quotes: boolean): types.Node, {Error}, {string}
-   filename = filename or "input"
-   if not input then
-      return nil, {{ filename = filename, y = 1, x = 1, msg = "input is nil" }}, {}
-   end
-
-   local state: ParseState = {
+local function new_parse_state(input: Block, filename: string, parse_lang?: ParseLang, compact_macro_quotes?: boolean): ParseState
+   return {
       block = input,
       errs = {},
       filename = filename,
@@ -1781,9 +1788,26 @@ local function parse_root(input: Block, filename: string, parse_lang: ParseLang,
       parse_lang = parse_lang or "tl",
       in_local_macro = false,
       in_macro_quote = false,
-      compact_macro_quotes = compact_macro_quotes,
+      compact_macro_quotes = compact_macro_quotes or false,
    }
+end
 
+function ast.lower_block(input: Block): Node
+   local state = new_parse_state(input, input.f or "@macro")
+   local node = parse_block(state, input)
+   if #state.errs > 0 then
+      error(state.errs[1].msg, 0)
+   end
+   return node
+end
+
+local function parse_root(input: Block, filename: string, parse_lang: ParseLang, compact_macro_quotes: boolean): types.Node, {Error}, {string}
+   filename = filename or "input"
+   if not input then
+      return nil, {{ filename = filename, y = 1, x = 1, msg = "input is nil" }}, {}
+   end
+
+   local state = new_parse_state(input, filename, parse_lang, compact_macro_quotes)
    local nodes = parse_statements(state, input, true)
 
    errors.clear_redundant_errors(state.errs)
@@ -2072,7 +2096,7 @@ parse_record_like_type = function(state: ParseState, block: Block, typename: str
             local comments = extract_attached_comments(pending_field_comments, name_node or fld)
             local field_name: string
             if name_node and name_node.kind == "string" then
-               field_name = reader.string_value(name_node) or name_node.tk or ""
+               field_name = string_contents(name_node.tk) or ""
             else
                field_name = name_node and name_node.tk or ""
             end
@@ -2127,7 +2151,8 @@ parse_simple_type_or_nominal = function(state: ParseState, block: Block): FirstO
    local tk = block.tk
    local st = simple_types[tk as TypeName]
    local rest = block[BLOCK_INDEXES.NOMINAL_TYPE.NAME + 1]
-   if st and not (block.qualifier_dots or (rest and rest.kind == "identifier")) then
+   local qualified = rest and (rest.kind == "identifier" or (rest.kind == "error_block" and rest.tk == "."))
+   if st and not qualified then
       return new_type(state, block, tk as TypeName) as StructuralType
    elseif tk == "table" and block.kind ~= "nominal_type" then -- reader already turns plain `table` into map_type
       local typ = new_type(state, block, "map") as MapType
@@ -2144,7 +2169,6 @@ parse_simple_type_or_nominal = function(state: ParseState, block: Block): FirstO
 
       local typ = new_nominal(state, block)
       typ.names = {}
-      typ.qualifier_dots = block.qualifier_dots
       local current_block_idx = 1
 
       if block[current_block_idx] and block[current_block_idx].kind == "identifier" then
@@ -2165,14 +2189,27 @@ parse_simple_type_or_nominal = function(state: ParseState, block: Block): FirstO
          end
       end
 
-      -- other parts of the name (e.g., for table.concat.MyType)
-      while block[current_block_idx] and block[current_block_idx].kind == "identifier" do
-         table.insert(typ.names, block[current_block_idx].tk)
+      -- Keep the source position of each dot for type namespace completion.
+      -- For an unfinished name, the recovery block occupies the trailing dot.
+      local suffix = block[current_block_idx]
+      while suffix do
+         local dot: Block
+         if suffix.kind == "identifier" then
+            dot = suffix[BLOCK_INDEXES.NOMINAL_TYPE_PART.DOT]
+         elseif suffix.kind == "error_block" and suffix.tk == "." then
+            dot = suffix
+         end
+         if dot then
+            typ.qualifier_dots = typ.qualifier_dots or {}
+            typ.qualifier_dots[#typ.names] = { f = dot.f, y = dot.y, x = dot.x }
+         end
+         if suffix.kind ~= "identifier" then break end
+         table.insert(typ.names, suffix.tk)
          current_block_idx = current_block_idx + 1
+         suffix = block[current_block_idx]
       end
 
       -- typeargs are the last child and a typelist
-      local suffix = block[current_block_idx]
       if suffix and suffix.kind == "type_list" then
          typ.typevals = {}
          for _, tv_block in ipairs(suffix) do
@@ -2253,7 +2290,7 @@ parse_base_type = function(state: ParseState, block: Block): FirstClassType
       return u
    elseif block.kind == "string" then
       local decl = new_type(state, block, "string") as StringType
-      decl.literal = reader.string_value(block)
+      decl.literal = string_contents(block.tk)
       end_at(decl as Node, block)
       return decl
    elseif block.kind == "number" then

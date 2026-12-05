@@ -10,6 +10,30 @@ describe('macro syntax recovery diagnostics', function()
       return errors
    end
 
+   it('preserves warnings emitted before a macro expansion error', function()
+      local source = [[local macro broken!()
+   warn("first warning")
+   warn("second warning")
+   error("expansion failed")
+end
+broken!()]]
+      local function assert_diagnostics(result)
+         assert.equals(1, #result.syntax_errors)
+         assert.matches('expansion failed', result.syntax_errors[1].msg, 1, true)
+         assert.same({
+            {filename = 'recovery.tl', y = 6, x = 1, tag = 'macro', msg = 'first warning'},
+            {filename = 'recovery.tl', y = 6, x = 1, tag = 'macro', msg = 'second warning'},
+         }, result.warnings)
+      end
+      assert_diagnostics(check(source))
+
+      local compiler = teal.compiler()
+      local _, result = compiler:input(source, 'recovery.tl'):check()
+      assert_diagnostics(result)
+      local _, recalled = compiler:recall('recovery.tl')
+      assert_diagnostics(recalled)
+   end)
+
    for _, body in ipairs({'', 'return `print($expr)`'}) do
       it('reports only the invalid prefix operand with body: ' .. body, function()
          local errors = check('local macro (emit)!(expr: Expression): Operator<prefix, unary>\n'

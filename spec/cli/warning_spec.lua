@@ -12,11 +12,31 @@ describe("tl warnings", function()
          assert.match(kind .. " : enabled", output, 1, true)
          i = i + 1
       end
-      assert.same(8, i)
+      assert.same(9, i)
    end)
 end)
 
 describe("warning flags", function()
+   it("reports macro warnings at the call and honors warning flags", function()
+      local name = util.write_tmp_file(finally, [[local macro deprecated!()
+   warn("use the replacement")
+   return `1`
+end
+print(deprecated!())
+]])
+      local function check(status, ...)
+         local pd = io.popen(util.tl_cmd("check", name, ...) .. " 2>&1", "r")
+         local output = pd:read("*a")
+         util.assert_popen_close(status, pd:close())
+         return output
+      end
+      local output = check(0)
+      assert.match("1 warning:", output, 1, true)
+      assert.match(":5:7: use the replacement", output, 1, true)
+      assert.not_matches("use the replacement", check(0, "--wdisable", "macro"), 1, true)
+      assert.match("1 error:", check(1, "--werror", "macro"), 1, true)
+   end)
+
    describe("in tlconfig.lua", function()
       describe("disable_warnings", function()
          it("disables the given warnings", function()

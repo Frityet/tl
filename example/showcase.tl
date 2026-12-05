@@ -245,7 +245,8 @@ end
 
 local function elapsed(seconds: number): string
    local whole_minutes = math.floor(seconds / SECONDS_PER_MINUTE)
-   return f!"{whole_minutes}m {seconds % SECONDS_PER_MINUTE:02.0f}s"
+   local remaining_seconds = seconds % SECONDS_PER_MINUTE
+   return f!"{whole_minutes}m {remaining_seconds:02.0f}s"
 end
 
 local function assess(job: Job, budget: number?): Assessment
@@ -288,11 +289,11 @@ local function print_report(jobs: {Job}, options: Options): integer
          shown = shown + 1
       end
    end
-   if shown < #jobs then
-      print(f!"Showing {shown} of {#jobs} jobs")
+   local job_count = #jobs
+   if shown < job_count then
+      print(f!"Showing {shown} of {job_count} jobs")
    end
    print()
-   local job_count = #jobs
    local noun = job_count == 1 and "job" or "jobs"
    print(f!"{job_count} {noun}, {totals.attention} needing attention, {elapsed(totals.seconds)} total job time")
    local budget = options.budget
@@ -344,7 +345,8 @@ local function main(): integer
       end
    end
    if not jobs then
-      return input_error(f!"{source}: {problem or 'could not read jobs'}")
+      local read_message = problem or "could not read jobs"
+      return input_error(f!"{source}: {read_message}")
    end
    if #jobs == 0 then
       return input_error(f!"{source}: no completed jobs")

@@ -41,7 +41,7 @@ scheduler when called from the host.
 `async!` can decorate a local function as `local function name<async!>()`
 or wrap a function literal as `async!(|| -> value)`. Calling the resulting
 function starts a task that yields the original function's result. See the
-[macro guide](../macros.md) for decorator syntax.
+[macro guide](../../macros.md) for decorator syntax.
 
 ## Task handles and run loops
 
@@ -61,5 +61,5 @@ leaves that task's ownership with its original parent. `all`, `race`, and
 An adapter implements `async.RunLoop`. Its optional `defer(callback)` posts
 work for a later turn. Its optional `after(seconds, callback)` starts a
 one-shot timer and can return a cancellation function. The host runs these
-callbacks on the scheduler's Lua thread. See [the frame adapter](async_frame.md)
-and [the `luv` adapter](async_luv.md).
+callbacks on the scheduler's Lua thread. See [the frame adapter](frame.md)
+and [the `luv` adapter](luv.md).

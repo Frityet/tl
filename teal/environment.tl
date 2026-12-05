@@ -304,12 +304,13 @@ function environment.register(env: Env, filename: string, result: Result)
    table.insert(env.loaded_order, filename)
 end
 
-function environment.register_failed(env: Env, filename: string, syntax_errors: {Error}): Result
+function environment.register_failed(env: Env, filename: string, syntax_errors: {Error}, warnings?: {Error}): Result
    local result = {
       filename = filename,
       type = a_type({ f = filename, y = 1, x = 1 }, "boolean", {}),
       type_errors = {},
       syntax_errors = syntax_errors,
+      warnings = warnings,
       dependencies = {},
       env = env,
    }

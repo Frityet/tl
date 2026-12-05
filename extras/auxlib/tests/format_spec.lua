@@ -33,25 +33,24 @@ describe('auxlib format interpolation', function()
       {[[return f!"Hello"]], 'Hello'},
       {[[return f!"{{}} {{value}}"]], '{} {value}'},
       {[[local name = 'Ada'; return f!"{{{name}}}"]], '{Ada}'},
-      {[[return f!"100% {true} {false} {nil}"]], '100% true false nil'},
+      {[[local yes, no, missing = true, false, nil; return f!"100% {yes} {no} {missing}"]], '100% true false nil'},
       {[=[return f!'quote " and \' slash \\ line\n\t\065\x42\u{1F600}']=], 'quote " and \' slash \\ line\n\tAB😀'},
       {[=[return f!"line\z   skipped"]=], 'lineskipped'},
       {[====[local name = 'Ada'; return f![=[
 Hello {name}
 raw\n]=]]====], 'Hello Ada\nraw\\n'},
       {[=[local row = {name = 'Ada'}; return f!"{row[\"name\"]}"]=], 'Ada'},
-      {[====[return f![[{({value = "}"}).value}]]]====], '}'},
-      {[====[return f![[{(function(): string return [=[}]=] end)()}]]]====], '}'},
-      {[====[return f![[{(1 -- comment with }
-+ 2)}]]]====], '3'},
+      {[[local row = {names = {'Ada'}}; local i = 1; return f!"{row.names[i]}"]], 'Ada'},
+      {[[local row = {[-1] = 'Ada'}; return f!"{row[-1]}"]], 'Ada'},
+      {[====[local function text(s: string): string return s end; return f![[{text([=[}]=])}]]]====], '}'},
       {[[local pi = 3.14159; return f!"{pi:.2f}"]], '3.14'},
-      {[[return f!"{42:04d} {255:08x}"]], '0042 000000ff'},
-      {[[return f!"{3:+6.2f}"]], ' +3.00'},
+      {[[local a, b = 42, 255; return f!"{a:04d} {b:08x}"]], '0042 000000ff'},
+      {[[local value = 3; return f!"{value:+6.2f}"]], ' +3.00'},
       {[[local word = 'cat'; return f!"[{word:6s}][{word:-6s}][{word:.2s}]"]], '[   cat][cat   ][ca]'},
-      {[[return f!"{255:#x} {8:o} {65:c}"]], '0xff 10 A'},
-      {[[return f!"{12.5:%.1f}"]], '12.5'},
-      {[[return f!"{12.5:}"]], '12.5'},
-      {[[return f!"100% {{{3:.2f}}} {false} {nil}"]], '100% {3.00} false nil'},
+      {[[local a, b, c = 255, 8, 65; return f!"{a:#x} {b:o} {c:c}"]], '0xff 10 A'},
+      {[[local value = 12.5; return f!"{value:%.1f}"]], '12.5'},
+      {[[local value = 12.5; return f!"{value:}"]], '12.5'},
+      {[[local n, no, missing = 3, false, nil; return f!"100% {{{n:.2f}}} {no} {missing}"]], '100% {3.00} false nil'},
    }) do
       it('handles ' .. case[1]:gsub('\n', '\\n'), function()
          assert.equals(case[2], run(case[1]))
@@ -66,11 +65,25 @@ return f!"{Counter:read():.2f}"
 ]]))
    end)
 
-   it('supports arithmetic and function calls without executing them at compile time', function()
+   it('interpolates a function with a local argument and a method on a local', function()
+      assert.equals('4:3:6', run([[
+local record Counter value: integer end
+function Counter:read(): integer return self.value end
+function Counter:add(n: integer): integer return self.value + n end
+local x = Counter
+x.value = 3
+local function f(c: Counter): integer return c.value + 1 end
+return f!"{f(x)}:{x:read()}:{x:add(x.value)}"
+]]))
+   end)
+
+   it('calls functions with reference arguments at runtime', function()
       assert.same({'3:1', 1}, {run([[
 local calls = 0
 local function increment(): integer calls = calls + 1; return calls end
-local value = f!"{1 + 2}:{increment()}"
+local function echo(value: integer): integer return value end
+local row = {value = 3}
+local value = f!"{echo(row.value)}:{echo(increment())}"
 return value, calls
 ]])})
    end)
@@ -92,7 +105,7 @@ return text, order
    end)
 
    it('supports scientific, general and quoted conversions', function()
-      assert.equals(string.format('%e %g %q', 12.5, 12.5, 'a"b'), run([=[return f![[{12.5:e} {12.5:g} {'a"b':q}]]]=]))
+      assert.equals(string.format('%e %g %q', 12.5, 12.5, 'a"b'), run([=[local n, s = 12.5, 'a"b'; return f!"{n:e} {n:g} {s:q}"]=]))
    end)
 
    it('converts tostring metamethods once from left to right', function()
@@ -150,14 +163,21 @@ end]])
       {[[return f!"{}"]], 'empty interpolation field'},
       {[[return f!"{x"]], "unmatched '{'"},
       {[[return f!"x}"]], "unmatched '}'"},
-      {[[return f!"{(1]} q"]], 'mismatched delimiter'},
-      {[[return f!"{1:z}"]], 'invalid format specifier'},
-      {[[return f!"{1:*d}"]], 'invalid format specifier'},
-      {[[return f!"{1:100d}"]], 'width and precision'},
-      {[[return f!"{1:.100f}"]], 'width and precision'},
-      {[[return f!"{1, 2}"]], 'single expression'},
-      {[[return f!"{1; error('not executed')}"]], 'invalid expression'},
-      {[[return f!"{1 +}"]], 'invalid expression'},
+      {[[return f!"{row[1)}"]], "expected ']'"},
+      {[[return f!"{fn(1]}"]], "expected ')'"},
+      {[[return f!"{value:z}"]], 'invalid format specifier'},
+      {[[return f!"{value:*d}"]], 'invalid format specifier'},
+      {[[return f!"{value:100d}"]], 'width and precision'},
+      {[[return f!"{value:.100f}"]], 'width and precision'},
+      {[[return f!"{1}"]], 'expected a name'},
+      {[[return f!"{nil}"]], 'expected a name'},
+      {[[return f!"{(fn)()}"]], 'expected a name'},
+      {[[return f!"{a, b}"]], 'expected a name, access, or call'},
+      {[[return f!"{a; error('not executed')}"]], 'expected a name, access, or call'},
+      {[[return f!"{a + b}"]], 'expected a name, access, or call'},
+      {[[return f!"{a?.value}"]], 'expected a name, access, or call'},
+      {[[return f!"{a[i + 1]}"]], "expected ']'"},
+      {[[return f!"{fn(a or b)}"]], "expected ')'"},
       {[====[return f![[{'unterminated}]] ]====], 'unterminated string'},
    }) do
       it('rejects ' .. case[1], function() rejects(case[1], case[2]) end)

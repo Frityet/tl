@@ -2,6 +2,7 @@ local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 th
 local block = require("teal.block")
 
 
+
 local BLOCK_INDEXES = block.BLOCK_INDEXES
 local child_limit = block.child_limit
 local protected_call = pcall
@@ -10,6 +11,7 @@ local errors = require("teal.errors")
 
 
 local ast = require("teal.ast")
+local string_contents = require("teal.lexer").string_contents
 
 
 
@@ -17,6 +19,9 @@ local ast = require("teal.ast")
 local macro_gen_target = ((_G).jit and load("return true ? 1 : 2", "=(syntax probe)", "t")) and "luajit" or "5.1"
 
 local macro_eval = {}
+
+
+
 
 
 
@@ -56,6 +61,7 @@ local function clone_value(v, splice_name, keep_positions)
       yend = v.yend,
       xend = v.xend,
    }
+   block.copy_source_range(v, out)
    if keep_positions and keep_positions[v] then
       keep_positions[out] = true
    end
@@ -63,7 +69,7 @@ local function clone_value(v, splice_name, keep_positions)
       local child = v[idx]
       if child then out[idx] = clone_value(child, nil, keep_positions) end
    end
-   return out
+   return setmetatable(out, block.metatable)
 end
 
 
@@ -158,6 +164,7 @@ local function reanchor_block_positions(b, where_y, where_x,
       return
    end
    seen_blocks[b] = true
+   if not getmetatable(b) then setmetatable(b, block.metatable) end
 
    if not (keep_positions and keep_positions[b]) then
       if where_y then
@@ -179,9 +186,9 @@ end
 local function remember_blocks(b, blocks)
    if blocks[b] then return end
    blocks[b] = true
-   for idx = 1, child_limit(b) do
-      local child = b[idx]
-      if child then remember_blocks(child, blocks) end
+   if not getmetatable(b) then setmetatable(b, block.metatable) end
+   for key, child in pairs(b) do
+      if math.type(key) == "integer" and child.kind ~= nil then remember_blocks(child, blocks) end
    end
 end
 
@@ -250,19 +257,105 @@ local function require_call_module_name(n)
       n[BLOCK_INDEXES.OP.E2][1].kind == "string" and
       n[BLOCK_INDEXES.OP.E2][1].tk then
 
-      return block.string_value(n[BLOCK_INDEXES.OP.E2][1])
+      return string_contents(n[BLOCK_INDEXES.OP.E2][1].tk)
    end
    return nil
 end
 
-function macro_eval.new_env(errs, parse_expression)
+local host_min_integer = rawget(math, "mininteger")
+
+local function number_block(value, make)
+   local paren
+   local number
+   local native_integer = host_min_integer and math.type(value) == "integer"
+   if value ~= value or value == math.huge or value == -math.huge then
+      paren = make("paren", "(")
+      number = make("op_div", "/")
+      local numerator = value ~= value and 0 or value < 0 and -1 or 1
+      number[BLOCK_INDEXES.OP.E1] = number_block(numerator, make)
+      number[BLOCK_INDEXES.OP.E2] = make("integer", "0")
+   elseif native_integer and value == host_min_integer then
+
+      paren = make("paren", "(")
+      number = make("op_sub", "-")
+      number[BLOCK_INDEXES.OP.E1] = number_block(value + 1, make)
+      number[BLOCK_INDEXES.OP.E2] = make("integer", "1")
+   else
+      local signed = value < 0 or (value == 0 and 1 / value == -math.huge)
+      local is_integer = native_integer or
+      not host_min_integer and value % 1 == 0 and math.abs(value) <= 9007199254740992 and not (value == 0 and signed)
+      local magnitude = signed and -value or value
+      if is_integer then
+         number = make("integer", string.format("%d", magnitude))
+      else
+         local text = string.format("%.17g", magnitude)
+         if not text:find("[%.eE]") then text = text .. ".0" end
+         number = make("number", text)
+      end
+      if signed then
+         paren = make("paren", "(")
+         local negated = make("op_unm", "-")
+         negated[BLOCK_INDEXES.OP.E1] = number
+         number = negated
+      end
+   end
+   if paren then
+      paren[BLOCK_INDEXES.PAREN.EXP] = number
+      return paren
+   end
+   return number
+end
+
+local function literal_key_less(a, b)
+   local key_type = type(a)
+   if key_type ~= type(b) then return key_type < type(b) end
+   if type(a) == "number" then return a < (b) end
+   if type(a) == "string" then return a < (b) end
+   return a == false and b == true
+end
+
+local function value_to_block(value, make, seen)
+   if type(value) == "string" then
+      return make("string", (string.format("%q", value):gsub("\\\n", "\\n")))
+   elseif type(value) == "number" then
+      return number_block(value, make)
+   elseif type(value) == "boolean" then
+      return make("boolean", value and "true" or "false")
+   elseif value == nil then
+      return make("nil", "nil")
+   elseif type(value) == "table" then
+      assert(not seen[value], "to_block cannot convert a cyclic table")
+      seen[value] = true
+      local result = make("literal_table", "{")
+      local keys = {}
+      for key in next, value do keys[#keys + 1] = key end
+      table.sort(keys, literal_key_less)
+      local indexes = BLOCK_INDEXES.LITERAL_TABLE_ITEM
+      for _, key in ipairs(keys) do
+         local item = make("literal_table_item", "[")
+         item[indexes.KEY] = value_to_block(key, make, seen)
+         item[indexes.VALUE] = value_to_block(rawget(value, key), make, seen)
+         result[#result + 1] = item
+      end
+      seen[value] = nil
+      return result
+   end
+   error("to_block cannot convert a value of type " .. type(value), 0)
+end
+
+function macro_eval.new_env(errs)
    local env = {
-      macros = {},
-      signatures = {},
+      macros = {
+         code = function(b)
+            return b:as_table_block()
+         end,
+      },
+      signatures = { code = { kinds = { "either" }, vararg = "" } },
       imported_aliases = {},
       visited = {},
       keep_positions = nil,
       where = { f = "@macro", y = 1, x = 1 },
+      warnings = {},
       sandbox = {
          block = function(_)
             return { kind = "statements", f = "@macro", y = 1, x = 1, tk = "", yend = 1, xend = 1 }
@@ -325,12 +418,31 @@ function macro_eval.new_env(errs, parse_expression)
 
       },
    }
-   env.sandbox.block = function(kind)
+   env.sandbox.warn = function(message)
+      assert(type(message) == "string", "warn expects a string")
+      local warning = errors.at(env.where, message)
+      warning.tag = "macro"
+      table.insert(env.warnings, warning)
+   end
+   local function make_block(kind, tk)
       local w = env.where
+      local b = { kind = kind, f = w.f, y = w.y, x = w.x, tk = tk, yend = w.y, xend = w.x }
+      return setmetatable(b, block.metatable)
+   end
+   env.sandbox.block = function(kind)
       if not block.BLOCK_KINDS[kind] then
+         local w = env.where
          table.insert(errs, { filename = w.f, y = w.y, x = w.x, msg = "unknown block kind: " .. tostring(kind) })
       end
-      return { kind = kind, f = w.f, y = w.y, x = w.x, tk = "", yend = w.y, xend = w.x }
+      return make_block(kind, "")
+   end
+   env.sandbox.to_block = function(value)
+      return value_to_block(value, make_block, {})
+   end
+   env.sandbox.__teal_block = function(b, source)
+      remember_blocks(b, {})
+      if source then block.set_source_text(b, source) end
+      return b
    end
    env.sandbox.expect = function(b, k)
       if b and b.kind == k then
@@ -343,26 +455,7 @@ function macro_eval.new_env(errs, parse_expression)
    env.sandbox.clone = function(v, splice_name)
       return clone_value(v, splice_name, env.keep_positions)
    end
-   env.sandbox.string_value = block.string_value
-
-   env.sandbox.parse_expression = function(source)
-      assert(parse_expression, "expression parsing is unavailable in this macro environment")
-      local expression = parse_expression(source)
-      reanchor_block_positions(expression, env.where.y, env.where.x, {})
-      return expression
-   end
-
    return env
-end
-
-local function is_statement_kind(k)
-   return k == "assignment" or k == "local_declaration" or k == "global_declaration" or
-   k == "return" or k == "if" or k == "while" or k == "fornum" or k == "forin" or
-   k == "do" or k == "repeat" or k == "local_function" or k == "global_function" or
-   k == "record_function" or k == "newtype" or k == "pragma" or
-   k == "local_type" or k == "global_type" or k == "goto" or k == "label" or
-   k == "break" or k == "continue" or k == ";" or k == "comment" or k == "hashbang" or
-   k == "local_macroexp" or k == "local_macro"
 end
 
 local function is_expression_kind(k)
@@ -380,11 +473,11 @@ local function validate_statement_positions(b, statement)
       while b.kind == "paren" and b[BLOCK_INDEXES.PAREN.EXP] do
          b = b[BLOCK_INDEXES.PAREN.EXP]
       end
-      if b.kind ~= "statements" and b.kind ~= "op_funcall" and b.kind ~= "typeof_expression" and not is_statement_kind(b.kind) then
+      if not block.is_statement(b.kind) then
          return nil
       end
    end
-   if b.kind ~= "macro_quote" and b.kind ~= "local_macro" then
+   if b.kind ~= "macro_quote" and not block.is_macro_declaration(b.kind) then
       for i = 1, child_limit(b) do
          local child = b[i]
          if child then
@@ -434,7 +527,7 @@ local function add_for_shadows(b)
    end
 end
 
-local function compile_local_macro(mb, filename, read_lang, env, errs)
+local function compile_macro(mb, filename, read_lang, env, errs)
    local name_block = mb[BLOCK_INDEXES.LOCAL_MACRO.NAME]
    if not name_block or name_block.kind ~= "identifier" then
       return
@@ -466,6 +559,12 @@ local function compile_local_macro(mb, filename, read_lang, env, errs)
             idx = idx + 1
          end
       end
+   end
+
+   if mb[BLOCK_INDEXES.LOCAL_MACRO.INTERPOLATION] then
+      env.macros[macro_key] = require("teal.interpolation").expand
+      env.signatures[macro_key] = sig
+      return
    end
 
    local cache_key = filename .. "\0" .. read_lang .. "\0" .. macro_key .. "\0" ..
@@ -878,22 +977,22 @@ local function remove_macro_only_requires(node, imported_aliases)
    for i = at + 1, count do node[i] = nil end
 end
 
-function macro_eval.compile_all_and_expand(node, filename, read_lang, errs, parse_expression)
-   local env = macro_eval.new_env(errs, parse_expression)
+function macro_eval.compile_all_and_expand(node, filename, read_lang, errs)
+   local env = macro_eval.new_env(errs)
    local aliases = {}
 
    local collected_operators = {}
    local function collect_operators(b)
       if collected_operators[b] then return end
       collected_operators[b] = true
-      if b.kind == "local_macro" or b.kind == "macro_quote" then return end
+      if block.is_macro_declaration(b.kind) or b.kind == "macro_quote" then return end
       local remove
       for index = 1, child_limit(b) do
          local child = b[index]
          if child then
-            if child.kind == "local_macro" and child[BLOCK_INDEXES.LOCAL_MACRO.OPERATOR] then
+            if block.is_macro_declaration(child.kind) and child[BLOCK_INDEXES.LOCAL_MACRO.OPERATOR] then
                if child[BLOCK_INDEXES.LOCAL_MACRO.TARGET] then aliases[#aliases + 1] = child
-               else compile_local_macro(child, filename, read_lang, env, errs) end
+               else compile_macro(child, child.f or filename, read_lang, env, errs) end
                remove = remove or {}
                remove[index] = true
             else
@@ -919,11 +1018,11 @@ function macro_eval.compile_all_and_expand(node, filename, read_lang, errs, pars
    local count = #node
    for i = 1, count do
       local it = node[i]
-      if it and it.kind == "local_macro" then
+      if it and block.is_macro_declaration(it.kind) then
          if it[BLOCK_INDEXES.LOCAL_MACRO.TARGET] then
             aliases[#aliases + 1] = it
          else
-            compile_local_macro(it, filename, read_lang, env, errs)
+            compile_macro(it, it.f or filename, read_lang, env, errs)
          end
       else
          at = at + 1
@@ -936,7 +1035,7 @@ function macro_eval.compile_all_and_expand(node, filename, read_lang, errs, pars
 
    node = traverse_invoking_macros(node, filename, env, errs, "stmt")
    remove_macro_only_requires(node, env.imported_aliases)
-   return node
+   return node, #env.warnings > 0 and env.warnings or nil
 end
 
 return macro_eval

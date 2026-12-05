@@ -28,7 +28,7 @@ precedence, see below.
        ‘for’ Name ‘=’ exp ‘,’ exp [‘,’ exp] ‘do’ block ‘end’ |
        ‘for’ namelist ‘in’ explist ‘do’ block ‘end’ |
 +      ‘function’ funcname [decorators] funcbody |
-+      ‘local’ attnamelist [‘:’ typelist] [‘=’ explist] |
++      ‘local’ attnamelist [vardecorator] [‘:’ typelist] [‘=’ explist] |
 +      ‘local’ ‘function’ Name [decorators] funcbody |
 *      ‘const’ ‘function’ Name [decorators] funcbody |
 *      ‘local’ ‘record’ Name [decorators] recordbody |
@@ -47,6 +47,8 @@ precedence, see below.
    attnamelist ::=  Name [attrib] {‘,’ Name [attrib]}
 
    attrib ::= ‘<’ Name ‘>’
+
+*  vardecorator ::= ‘<’ Name {‘.’ Name} ‘!’ ‘>’
 
    retstat ::= ‘return’ [explist] [‘;’]
 

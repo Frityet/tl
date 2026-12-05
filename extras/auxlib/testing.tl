@@ -562,7 +562,8 @@ local function tap_case(result: Result, index: integer, write: function(string),
    local text = f!"{ok} {index} - {tap_text(result.full_name)}"
    if status == "skip" or status == "todo" then
       local directive = status == "skip" and "SKIP" or "TODO"
-      text = text .. f!" # {directive} {tap_text(result.reason or '')}"
+      local reason = result.reason or ""
+      text = text .. f!" # {directive} {tap_text(reason)}"
    end
    write(text)
    if status == "fail" then
@@ -640,8 +641,10 @@ local function reporter(name: string, total: integer, options: Options): Reporte
          local marker = pretty and paint(marks.color, marks.icon) or marks.word
          local reason = result.reason
          local reason_text = reason and ("  " .. escape_control(reason)) or ""
-         local timing = options.timings and f!"  {result.seconds * 1000:.2f} ms" or ""
-         write(f!"  {marker} {escape_control(result.name)}{paint('2', reason_text .. timing)}")
+         local milliseconds = result.seconds * 1000
+         local timing = options.timings and f!"  {milliseconds:.2f} ms" or ""
+         local details = reason_text .. timing
+         write(f!"  {marker} {escape_control(result.name)}{paint('2', details)}")
          if result.status ~= "fail" then return end
 
          local rows = diagnostics(result, traces)
@@ -653,7 +656,8 @@ local function reporter(name: string, total: integer, options: Options): Reporte
             local value = escape_control(row.value)
             if label == "Expected" then value = paint("32", value) end
             if label == "Actual" then value = paint("31", value) end
-            write(f!"    {paint('2', stem)} {label}{string.rep(' ', width - #label)}  {value}")
+            local padding = width - #label
+            write(f!"    {paint('2', stem)} {label}{string.rep(' ', padding)}  {value}")
          end
       end,
       finish = function(summary: Summary)
@@ -670,7 +674,10 @@ local function reporter(name: string, total: integer, options: Options): Reporte
          if summary.todo > 0 then count("todo", summary.todo, "todo") end
          counts[#counts + 1] = f!"{summary.total} total"
          if summary.filtered > 0 then counts[#counts + 1] = f!"{summary.filtered} filtered" end
-         if options.timings then counts[#counts + 1] = f!"{summary.seconds * 1000:.2f} ms CPU" end
+         if options.timings then
+            local milliseconds = summary.seconds * 1000
+            counts[#counts + 1] = f!"{milliseconds:.2f} ms CPU"
+         end
          local rule = pretty and paint(summary.failed > 0 and "31" or "36", string.rep("━", 44)) or string.rep("-", 44)
          write(rule)
          write("  " .. table.concat(counts, pretty and "  ·  " or "  |  "))
@@ -736,7 +743,11 @@ macro Testing.tests!(suite: Expression, name: Expression, spec: Expression): Sta
    local fields = {}
    for _, item in ipairs(spec) do
       local key = item[item_slots.KEY]
-      local field = key.kind == "string" and string_value(key)
+      local field
+      if key.kind == "string" then
+         local opening = key.tk:match("^%[=*%[") or key.tk:match("^[\"']")
+         field = opening and key.tk:sub(#opening + 1, -#opening - 1) or key.tk
+      end
       if field ~= "tests" and field ~= "check" then
          error("tests!: suite fields are 'tests' and optional 'check'", 0)
       end

@@ -772,7 +772,7 @@ local function required_module(document: Document, token: Token, index: integer)
    if not callee or callee.tk ~= "require" then return nil end
    local receiver = previous_token(document, callee_index)
    if receiver and (receiver.tk == "." or receiver.tk == ":") then return nil end
-   return block.string_value({kind = "string", tk = token.tk})
+   return lexer.string_contents(token.tk)
 end
 
 local function module_uri(server: Server, name: string): string

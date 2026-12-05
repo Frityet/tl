@@ -18,9 +18,9 @@ return {
 
 Set `gen_target = "luajit"` in the compiler or environment options. You can
 also call `tl.generate(ast, "luajit")`. To execute the output, use LuaJIT 2.1
-with the syntax backport. Runtime tests used LuaJIT `2.1.1793383622`.
+with the syntax backport.
 
-## Syntax and lowering
+## Syntax and generated code
 
 | Extension | Example | Generated LuaJIT code |
 | --- | --- | --- |
@@ -41,13 +41,11 @@ In statement context, `a ~= b` means xor assignment. In an expression,
 `a ~= b` remains inequality. Compound assignments take one target and one
 expression.
 
-Native lowering preserves runtime details that a rewrite such as
-`a and b or c` or `t[key()] = t[key()] + rhs` would lose: false/nil results,
-short-circuit evaluation, FFI NULL comparisons, and evaluating receivers
-and keys exactly once. An optional chain also suppresses subsequent
-operations and assignment RHS evaluation when a safe check fails.
-Parentheses end a chain: `(obj?.field).next` performs the final access
-unconditionally.
+A conditional expression can return `false` or `nil` from either branch.
+Compound assignment evaluates the receiver and key once. Safe navigation
+skips the rest of the chain when the receiver is `nil` or an FFI NULL pointer.
+If the chain is an assignment target, the right-hand side is skipped too.
+Parentheses end the chain. In `(obj?.field).next`, the final access always runs.
 
 `??` has the same precedence and left associativity as `or`. Ternaries
 have lower precedence and associate to the right. Parenthesize method
@@ -111,9 +109,9 @@ Native-only syntax requires the explicit `luajit` target; other targets
 report an error. Existing bit-operator compatibility lowering for `5.1`
 remains unchanged.
 
-Macro quotes and spliced syntax retain the extension metadata. Macro
-implementations can use native extensions when the compiler host itself
-supports the backport; quoting native syntax does not require that host.
+You can quote extension syntax in a macro with a standard LuaJIT compiler
+host. To execute native extensions in a macro body, run the compiler on
+LuaJIT with the syntax backport.
 
 The backport does not supply bit-operator metamethods, floor division,
 compound-assignment metamethods with a third `true` argument, or named

@@ -1,6 +1,6 @@
 # libuv tasks with `auxlib.async.luv`
 
-Use this [async](async.md) adapter with the native `luv` Lua module. The
+Use this [async](index.md) adapter with the native `luv` Lua module. The
 `luv` adapter posts ready callbacks and timers to the default libuv loop.
 Adapters use the same loop as `luv.run()`.
 

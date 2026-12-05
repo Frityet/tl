@@ -17,7 +17,7 @@ SOURCES = teal/debug.tl teal/attributes.tl teal/errors.tl teal/lexer.tl \
 	teal/reader.tl teal/block.tl \
 	teal/util.tl teal/types.tl teal/reflection.tl teal/facts.tl teal/ast.tl teal/parser.tl teal/traversal.tl \
 	teal/variables.tl teal/type_reporter.tl \
-	teal/macroexps.tl teal/macro_eval.tl teal/metamethods.tl \
+	teal/macroexps.tl teal/macro_eval.tl teal/interpolation.tl teal/metamethods.tl \
 	teal/type_errors.tl teal/environment.tl \
 	teal/diagnostics/model.tl teal/diagnostics/registry.tl teal/diagnostics/runner.tl \
 	teal/diagnostics/teal.tl teal/diagnostics/lua.tl teal/diagnostics/luajit.tl teal/diagnostics/luajit_loops.tl \
