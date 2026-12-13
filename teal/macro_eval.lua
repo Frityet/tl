@@ -347,11 +347,17 @@ end
 function macro_eval.new_env(errs)
    local env = {
       macros = {
+         asm = function(body)
+            return require("teal.inline_asm").expand(body)
+         end,
          code = function(b)
             return b:as_table_block()
          end,
       },
-      signatures = { code = { kinds = { "either" }, vararg = "" } },
+      signatures = {
+         code = { kinds = { "either" }, vararg = "" },
+         asm = { kinds = { "expr" }, vararg = "" },
+      },
       imported_aliases = {},
       visited = {},
       keep_positions = nil,

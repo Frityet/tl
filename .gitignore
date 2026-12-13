@@ -9,3 +9,4 @@ tl.lua.bak
 /.xmake/
 /build/
 docs/book
+/teal/dynasm/

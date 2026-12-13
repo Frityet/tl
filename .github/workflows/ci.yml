@@ -33,6 +33,19 @@ jobs:
       run: |
         luarocks make --only-deps
 
+    - name: Check out DynASM
+      if: runner.os != 'Windows'
+      uses: actions/checkout@v4
+      with:
+        repository: LuaJIT/LuaJIT
+        ref: 96f7b297326e9fd454b7186c6858b2773f94a0dc
+        path: _temp/LuaJIT
+        sparse-checkout: dynasm
+
+    - name: Build the inline assembly backend
+      if: runner.os != 'Windows'
+      run: make dynasm DYNASM_DIR=_temp/LuaJIT/dynasm
+
     - name: Test
       run: |
         luarocks lint tl-dev-2.rockspec

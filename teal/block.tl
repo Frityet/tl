@@ -57,6 +57,9 @@ local record block
       "macro_quote"
       "macro_var"
       "macro_invocation"
+      "asm_body"
+      "asm_instruction"
+      "asm_operand"
       "typeof_expression"
       "operator_spec"
       "operator_use"
@@ -437,6 +440,9 @@ local BLOCK_KINDS <total>: {block.BlockKind: boolean} = {
    ["macro_quote"] = true,
    ["macro_var"] = true,
    ["macro_invocation"] = true,
+   ["asm_body"] = true,
+   ["asm_instruction"] = true,
+   ["asm_operand"] = true,
    ["typeof_expression"] = true,
    ["operator_spec"] = true,
    ["operator_use"] = true,

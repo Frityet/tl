@@ -161,6 +161,9 @@ local block = { Block = {}, Source = {} }
 
 
 
+
+
+
 local BLOCK_INDEXES = {
    PRAGMA = {
       KEY = 1,
@@ -437,6 +440,9 @@ local BLOCK_KINDS = {
    ["macro_quote"] = true,
    ["macro_var"] = true,
    ["macro_invocation"] = true,
+   ["asm_body"] = true,
+   ["asm_instruction"] = true,
+   ["asm_operand"] = true,
    ["typeof_expression"] = true,
    ["operator_spec"] = true,
    ["operator_use"] = true,

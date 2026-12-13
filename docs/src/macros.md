@@ -138,6 +138,12 @@ end
 print(old_value!())
 ````
 
+### Inline assembly
+
+Use [`asm!`](./inline_assembly.md) to write native instructions in a block
+and pass Teal expressions to them. DynASM assembles and links each block
+during expansion.
+
 ### Inspecting syntax with `code!`
 
 Pass one expression or statement to `code!` to get a table for that block.

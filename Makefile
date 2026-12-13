@@ -17,7 +17,7 @@ SOURCES = teal/debug.tl teal/attributes.tl teal/errors.tl teal/lexer.tl \
 	teal/reader.tl teal/block.tl \
 	teal/util.tl teal/types.tl teal/reflection.tl teal/facts.tl teal/ast.tl teal/parser.tl teal/traversal.tl \
 	teal/variables.tl teal/type_reporter.tl \
-	teal/macroexps.tl teal/macro_eval.tl teal/interpolation.tl teal/metamethods.tl \
+	teal/macroexps.tl teal/macro_eval.tl teal/asm.tl teal/inline_asm.tl teal/interpolation.tl teal/metamethods.tl \
 	teal/type_errors.tl teal/environment.tl \
 	teal/diagnostics/model.tl teal/diagnostics/registry.tl teal/diagnostics/runner.tl \
 	teal/diagnostics/teal.tl teal/diagnostics/lua.tl teal/diagnostics/luajit.tl teal/diagnostics/luajit_loops.tl \
@@ -173,3 +173,12 @@ fuzz-build: fuzz-check
 	$(STABLE_TL) gen --root . --output-dir . --gen-target=5.1 --gen-compat=off $(FUZZ_SOURCES)
 
 .PHONY: fuzz fuzz-smoke fuzz-test fuzz-check fuzz-build
+
+# Optional asm! compiler backend. Keep the preprocessor and encoder together
+# so a build never mixes different versions of DynASM.
+.PHONY: dynasm
+dynasm:
+	@test -f "$(DYNASM_DIR)/dynasm.lua" || { echo "Set DYNASM_DIR to the dynasm directory in a LuaJIT checkout"; exit 1; }
+	mkdir -p teal/dynasm
+	$(CC) $(CFLAGS) -O2 -fPIC -shared -I"$(DYNASM_DIR)" extras/dynasm.c -o teal/dynasm/encoder.so
+	cd "$(DYNASM_DIR)" && cp dynasm.lua dasm_x64.lua dasm_x86.lua dasm_arm64.lua "$(CURDIR)/teal/dynasm/"

@@ -39,6 +39,8 @@ build = {
       ]]
       ["teal.api.v1"] = "teal/api/v1.lua",
       ["teal.api.v2"] = "teal/api/v2.lua",
+      ["teal.asm"] = "teal/asm.lua",
+      ["teal.inline_asm"] = "teal/inline_asm.lua",
       ["teal.ast"] = "teal/ast.lua",
       ["teal.attributes"] = "teal/attributes.lua",
       ["teal.block"] = "teal/block.lua",
@@ -126,6 +128,8 @@ build = {
          ]]
          ["teal.api.v1"] = "teal/api/v1.tl",
          ["teal.api.v2"] = "teal/api/v2.tl",
+         ["teal.asm"] = "teal/asm.tl",
+         ["teal.inline_asm"] = "teal/inline_asm.tl",
          ["teal.ast"] = "teal/ast.tl",
          ["teal.attributes"] = "teal/attributes.tl",
          ["teal.block"] = "teal/block.tl",
