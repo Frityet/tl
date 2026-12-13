@@ -347,17 +347,11 @@ end
 function macro_eval.new_env(errs: {Error}): MacroEnv
    local env: MacroEnv = {
       macros = {
-         asm = function(body: Block): Block
-            return require("teal.inline_asm").expand(body)
-         end,
          code = function(b: Block): Block
             return b:as_table_block()
          end,
       },
-      signatures = {
-         code = { kinds = { "either" }, vararg = "" },
-         asm = { kinds = { "expr" }, vararg = "" },
-      },
+      signatures = { code = { kinds = { "either" }, vararg = "" } },
       imported_aliases = {},
       visited = {},
       keep_positions = nil,
@@ -395,6 +389,7 @@ function macro_eval.new_env(errs: {Error}): MacroEnv
          next = next,
          xpcall = xpcall,
          print = print,
+         require = require,
          _VERSION = _VERSION,
 
          getmetatable = getmetatable,
@@ -421,7 +416,6 @@ function macro_eval.new_env(errs: {Error}): MacroEnv
          -- package = nil,
          -- loadfile = nil,
          -- dofile = nil,
-         -- require = nil,
          -- load = nil,
       }
    }

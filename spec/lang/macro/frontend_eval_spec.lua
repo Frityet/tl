@@ -52,6 +52,31 @@ describe('macro frontend evaluation', function()
       assert.same('local result = 11', generate(source, 'cache-snapshot.tl'))
    end)
 
+   it('loads host modules during expansion, including cached macro bodies', function()
+      local source = [[
+         local macro enabled!()
+            local host = require("jit")
+            return to_block(host.version_num >= 20100)
+         end
+         local result = enabled!()
+      ]]
+      for _ = 1, 2 do
+         assert.same('local result = true', generate(source, 'require-helper.tl'))
+      end
+   end)
+
+   it('reports a failed macro require at its call site', function()
+      local _, errors = parser.parse([[
+         local macro broken!()
+            return require("missing_macro_fixture_asm")
+         end
+         local result = broken!()
+      ]], 'missing-helper.tl')
+      assert.equals(1, #errors)
+      assert.equals(4, errors[1].y)
+      assert.matches("missing_macro_fixture_asm", errors[1].msg, 1, true)
+   end)
+
    it('keeps string extraction and source parsing out of the macro sandbox', function()
       local source = [[
          local macro check!()

@@ -1,8 +1,8 @@
-local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 then local p, m = pcall(require, 'compat53.module'); if p then _tl_compat = m end end; local string = _tl_compat and _tl_compat.string or string
+
 
 local ffi = require("ffi")
 local jit = require("jit")
-local asm = {}
+local Asm = {}
 
 ffi.cdef([[
    void *mmap(void *, size_t, int, int, int, int64_t);
@@ -21,6 +21,7 @@ ffi.cdef([[
 
 local libc = ffi.C
 local abi = jit.os .. "/" .. jit.arch
+
 local cache = {}
 local count = 0
 
@@ -50,7 +51,7 @@ local function prepare(code, argc)
    return entry
 end
 
-function asm.run(target, code, ...)
+function Asm.run(target, code, ...)
    if target ~= abi then error("asm!: compiled for " .. target .. ", running on " .. abi) end
    local argc = select("#", ...)
    local entries = cache[code]
@@ -69,4 +70,152 @@ function asm.run(target, code, ...)
    return (entry)(...)
 end
 
-return asm
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+return Asm

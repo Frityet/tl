@@ -23,6 +23,7 @@ xmake build tl.auxlib
 | Module | Use |
 | --- | --- |
 | [`auxlib.argparse`](argparse.md) | Parse command-line arguments and generate help. |
+| [`auxlib.asm`](asm.md) | Assemble inline instructions with LuaJIT DynASM. |
 | [`auxlib.async`](async/index.md) | Schedule coroutine tasks and wait for their results. |
 | [`auxlib.async.frame`](async/frame.md) | Advance a scheduler with frame deltas. |
 | [`auxlib.async.luv`](async/luv.md) | Run a scheduler on the `luv` event loop. |

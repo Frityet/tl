@@ -32,7 +32,7 @@ the LuaRocks-installed binaries are not in your `$PATH`).
 Use `--gen-target` to select the Lua version for the generated code. Use
 `--gen-target=luajit` to use the LuaJIT 3.0 syntax extensions. See the
 [LuaJIT syntax extensions guide](docs/src/luajit_extensions.md).
-See [inline assembly](docs/src/inline_assembly.md) to build the optional
+See [inline assembly](docs/src/auxlib/asm.md) to build the optional
 DynASM backend and use `asm!` blocks.
 
 ### With Xmake

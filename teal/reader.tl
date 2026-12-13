@@ -2471,50 +2471,6 @@ do
       return paren
    end
 
-   -- Preserve instructions as syntax until expansion. Only the operands
-   -- introduced by $ are read as Teal expressions in the caller's scope.
-   local function read_asm_body(ps: ReadState, i: integer): integer, Block
-      local body = new_block(ps, i, "asm_body")
-      i = i + 1
-      local instruction: Block
-      while ps.tokens[i].kind ~= "$EOF$" and ps.tokens[i].tk ~= "}" do
-         local token = ps.tokens[i]
-         if token.tk == ";" then
-            instruction = nil
-            i = i + 1
-         elseif not instruction or token.y > ps.tokens[i - 1].y then
-            instruction = new_block(ps, i, "asm_instruction")
-            table.insert(body, instruction)
-            i = i + 1
-         else
-            local operand = new_block(ps, i, "asm_operand")
-            i = i + 1
-            if token.tk == "$" then
-               if ps.tokens[i].tk == "(" then
-                  -- Keep the parentheses so even the final input supplies
-                  -- exactly one value, including after macro expansion.
-                  local value = new_block(ps, i, "paren")
-                  local middle = ps.ternary_middle
-                  ps.ternary_middle = false
-                  i, value[BLOCK_INDEXES.PAREN.EXP] = read_expression_and_tk(ps, i + 1, ")")
-                  ps.ternary_middle = middle
-                  end_at(value, ps.tokens[i - 1])
-                  operand[1] = value
-               elseif ps.tokens[i].kind == "identifier" then
-                  i, operand[1] = i + 1, new_block(ps, i, "identifier")
-               else
-                  fail(ps, i, "asm!: expected a name or parenthesized expression after '$'")
-               end
-            end
-            end_at(operand, ps.tokens[i - 1])
-            table.insert(instruction, operand)
-            end_at(instruction, ps.tokens[i - 1])
-         end
-      end
-      end_at(body, ps.tokens[i])
-      return verify_tk(ps, i, "}"), body
-   end
-
    local function P(ps: ReadState, i: integer): integer, Block
       local t1 = ps.tokens[i]
       if t1.kind == "$EOF$" then
@@ -2684,9 +2640,7 @@ do
                fail(ps, prev_i, "method-style macro invocation is not supported; use owner.macro!()")
                return i, failstore(ps, tkop, e1)
             end
-            if mname == "asm" and next_tk.tk == "{" and not ps.macro_scope.signatures.asm then
-               i, args[1] = read_asm_body(ps, i)
-            elseif next_tk.tk == "(" then
+            if next_tk.tk == "(" then
                local sig = find_macro_signature(ps, mname)
                if sig then
                   i, args = read_macro_args_with_sig(ps, i, sig)

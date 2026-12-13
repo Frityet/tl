@@ -41,7 +41,6 @@
 - [The Teal API](./the_teal_api.md)
 - [Using tl with Lua](./using_tl_with_lua.md)
 - [LuaJIT syntax extensions](./luajit_extensions.md)
-- [Inline assembly](./inline_assembly.md)
 - [Type definitions for third party libraries](./declaration_files.md)
 - [The Teal Standard Library and Lua compatibility](./teal_standard_library_and_lua_compatibility.md)
 - [Compiler options](./compiler_options.md)
@@ -50,6 +49,7 @@
 
 - [Auxlib](./auxlib/index.md)
   - [auxlib.argparse](./auxlib/argparse.md)
+  - [auxlib.asm](./auxlib/asm.md)
   - [auxlib.async](./auxlib/async/index.md)
     - [auxlib.async.frame](./auxlib/async/frame.md)
     - [auxlib.async.luv](./auxlib/async/luv.md)

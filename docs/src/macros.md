@@ -138,11 +138,28 @@ end
 print(old_value!())
 ````
 
-### Inline assembly
+### Loading modules inside a macro
 
-Use [`asm!`](./inline_assembly.md) to write native instructions in a block
-and pass Teal expressions to them. DynASM assembles and links each block
-during expansion.
+Call `require` inside a macro body to load a helper on the compiler host.
+It uses the host's Lua module search path and module cache. A call inside a
+quote becomes part of the generated program instead.
+
+````lua
+local macro host_arch!()
+   local host = require("jit")
+   return to_block(host.arch)
+end
+
+print(host_arch!()) -- the architecture of the compiler host
+````
+
+[Auxlib's inline assembly macro](./auxlib/asm.md) uses this to load DynASM
+during expansion and emits a call to a separate runtime helper.
+
+**Only expand macros from trusted projects.** Modules execute with the
+compiler process's permissions and can access files, native code and OS
+services. Expansion can happen during checking and editor analysis, even
+if the resulting program is never run.
 
 ### Inspecting syntax with `code!`
 
@@ -309,7 +326,7 @@ local a, b: integer, integer = 3, 4
 
 ## Building AST blocks directly
 
-The macro sandbox provides helpers for manual AST construction:
+The macro environment provides helpers for manual AST construction:
 
 - `block(kind)` creates a block of a given kind
 - `to_block(value)` returns a literal block for a string, number, boolean,
@@ -517,7 +534,7 @@ rules, and import syntax.
 | --- | --- |
 | Scope and import | `local macro` declarations are file-local. Call a global macro by name in a file that loads its module with a top-level `require`. Attached macros (`macro Owner.name!`) can be imported through `require` aliases when their owner record or interface is the returned owner or nested under it. |
 | Compile-time only | Macros run before type checking, and their declarations produce no runtime code. |
-| Restricted environment | Macro bodies run in a sandbox with a limited standard library (no `require`, file I/O, or OS access beyond basic timing functions). |
+| Host modules | Macro bodies have a limited set of globals plus the compiler host’s `require`. Loaded modules have full host access. |
 | Argument types are fixed | Annotate each parameter as `Statement`, `Expression`, or their union. These annotations apply to fixed parameters and varargs. |
 | Quotes are only valid inside macros | Use backtick quotes and `$name` splices in macro bodies. |
 | No macro calls inside macros | Macro bodies and both quote forms cannot invoke another macro, including custom operators and explicit operator macro calls. Use ordinary helper functions and construct the AST directly or quote built-in syntax. |

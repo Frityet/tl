@@ -2979,9 +2979,6 @@ local block = { Block = {}, Source = {} }
 
 
 
-
-
-
 local BLOCK_INDEXES = {
    PRAGMA = {
       KEY = 1,
@@ -3258,9 +3255,6 @@ local BLOCK_KINDS = {
    ["macro_quote"] = true,
    ["macro_var"] = true,
    ["macro_invocation"] = true,
-   ["asm_body"] = true,
-   ["asm_instruction"] = true,
-   ["asm_operand"] = true,
    ["typeof_expression"] = true,
    ["operator_spec"] = true,
    ["operator_use"] = true,
@@ -17874,210 +17868,6 @@ return targets
 
 end
 
--- module teal.inline_asm from teal/inline_asm.lua
-package.preload["teal.inline_asm"] = function(...)
-local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 then local p, m = pcall(require, 'compat53.module'); if p then _tl_compat = m end end; local assert = _tl_compat and _tl_compat.assert or assert; local ipairs = _tl_compat and _tl_compat.ipairs or ipairs; local loadfile = _tl_compat and _tl_compat.loadfile or loadfile; local package = _tl_compat and _tl_compat.package or package; local string = _tl_compat and _tl_compat.string or string; local table = _tl_compat and _tl_compat.table or table
-local block = require("teal.block")
-
-local B = block.BLOCK_INDEXES
-local ffi = require("ffi")
-local jit = require("jit")
-
-local inline_asm = {}
-
-
-
-
-
-
-
-local function fail(message)
-   error("asm!: " .. message, 0)
-end
-
-local encoder
-local directory
-
-local function setup()
-   if encoder then return end
-   local path = package.searchpath("teal.dynasm.dynasm", package.path)
-   if not path then fail("build DynASM with make dynasm DYNASM_DIR=/path/to/LuaJIT/dynasm") end
-   directory = path:match("^(.*[/])dynasm.lua$")
-   ffi.cdef([[
-      int tl_dasm_version(void);
-      int tl_dasm_encode(const void *, const int *, int, unsigned char **, size_t *);
-      void tl_dasm_free(void *);
-   ]])
-   encoder = ffi.load(directory .. "encoder.so")
-end
-
-
-
-
-local function preprocess(lines, body)
-   local output = {}
-   local errors = {}
-   local function writer(buffer)
-      return { write = function(_, ...)
-         table.insert(buffer, table.concat({ ... }))
-         return true
-      end, }
-   end
-   local index = 0
-   local env = {
-      arg = false, package = false,
-      io = {
-         stdout = writer(output), stderr = writer(errors),
-         stdin = { lines = function()
-            return function()
-               index = index + 1
-               return lines[index]
-            end
-         end, },
-      },
-      os = { exit = function()
-         local diagnostic = table.concat(errors)
-         local number, message = diagnostic:match(":(%d+): error: ([^\n]+)")
-
-         local source = number and body[(tonumber(number)) - 2]
-         fail((source and ("line " .. source.y .. ": ") or "") .. (message or "DynASM preprocessing failed"))
-      end, },
-   }
-   env._G = env
-   setmetatable(env, { __index = _G })
-   env.require = function(name)
-      if name == "bit" then return require(name) end
-      if name ~= "dasm_x64" and name ~= "dasm_x86" and name ~= "dasm_arm64" then
-         fail("unexpected DynASM module " .. name)
-      end
-      return assert(loadfile(directory .. name .. ".lua", "t", env))()
-   end
-   assert(loadfile(directory .. "dynasm.lua", "t", env))("-LN", "-")
-   return table.concat(output)
-end
-
-local function encode(lines, body)
-   setup()
-   local output = preprocess(lines, body)
-   if tonumber(output:match("DASM_VERSION != (%d+)")) ~= encoder.tl_dasm_version() then
-      fail("DynASM version mismatch")
-   end
-
-
-   local length, data, calls = output:match("actions%[(%d+)%] = {([^}]+)};(.*)")
-   if not data then fail("missing DynASM action list") end
-   local words = {}
-   for word in data:gmatch("[^,%s]+") do
-      table.insert(words, assert(tonumber(word)))
-   end
-   if #words ~= tonumber(length) then fail("invalid DynASM action list") end
-   local actions = ffi.new(jit.arch == "x64" and "uint8_t[?]" or "uint32_t[?]", #words, words)
-   local offsets = {}
-   for line in calls:gmatch("[^\n]+") do
-      local offset = tonumber(line:match("^dasm_put%(Dst, (%d+)%);$"))
-      if not offset or offset >= #words then fail("expected static operands, use $name or $(expression) for Teal values") end
-      table.insert(offsets, offset)
-   end
-   if #offsets == 0 then fail("empty DynASM action list") end
-   local positions = ffi.new("int[?]", #offsets, offsets)
-   local code = ffi.new("unsigned char *[1]")
-   local size = ffi.new("size_t[1]")
-   local status = encoder.tl_dasm_encode(actions, positions, #offsets, code, size)
-   local bytes = status == 0 and size[0] > 0 and ffi.string(code[0], tonumber(size[0])) or ""
-   encoder.tl_dasm_free(code[0])
-   if status ~= 0 then fail(("DynASM link failed (check local labels, status 0x%08x)"):format(status)) end
-   if #bytes == 0 then fail("block generated no instructions") end
-   return (bytes:gsub(".", function(c) return ("%02x"):format(c:byte()) end))
-end
-
-local registers = jit.arch == "x64" and { "edi", "esi", "edx", "ecx", "r8d", "r9d" } or
-{ "w0", "w1", "w2", "w3", "w4", "w5", "w6", "w7" }
-local result = jit.arch == "x64" and "eax" or "w0"
-
-local function result_register(reg)
-   if jit.arch == "x64" then
-      return reg:match("^e[abcd]x$") ~= nil or reg:match("^e[sd]i$") ~= nil or reg == "ebp" or reg == "esp" or
-      reg:match("^r[89]d$") ~= nil or reg:match("^r1[0-5]d$") ~= nil
-   end
-   return reg:match("^w%d$") ~= nil or reg:match("^w[12]%d$") ~= nil or reg == "w30" or reg == "wzr"
-end
-
-function inline_asm.expand(body)
-   if body.kind ~= "asm_body" or #body == 0 then fail("expected a nonempty asm! { ... } block") end
-   if (jit.arch ~= "x64" and jit.arch ~= "arm64") or (jit.os ~= "Linux" and jit.os ~= "OSX") then
-      fail("requires x64 or arm64 LuaJIT on Linux or macOS")
-   end
-
-   local function at(kind, tk)
-      return { kind = kind, tk = tk, f = body.f, y = body.y, x = body.x }
-   end
-   local args = at("expression_list", "(")
-   args[1] = at("string", string.format("%q", jit.os .. "/" .. jit.arch))
-   args[2] = at("string", "")
-   local names = {}
-   local function input(value)
-      local name = value.kind == "identifier" and value.tk
-      if name and names[name] then return names[name] end
-      local reg = registers[#args - 1]
-      if not reg then fail("too many inputs (maximum " .. #registers .. ")") end
-      table.insert(args, value)
-      if name then names[name] = reg end
-      return reg
-   end
-
-   local lines = { "|.arch " .. jit.arch, "|.actionlist actions" }
-   for i, ins in ipairs(body) do
-      local op = ins.tk
-      if op:match("^[1-9]$") and #ins == 1 and ins[1].tk == ":" then
-         table.insert(lines, "|" .. op .. ":")
-      elseif op == "out" then
-         if i ~= #body or #ins ~= 1 or not result_register(ins[1].tk) then
-            fail("out must name one 32-bit result register at the end of the block")
-         end
-         if ins[1].tk ~= result then table.insert(lines, "|mov " .. result .. ", " .. ins[1].tk) end
-      else
-         if not op:match("^%a[%w_]*$") then fail("expected an instruction or local label") end
-         local parts = {}
-         for j, token in ipairs(ins) do
-            local tk = token.tk
-            if tk == "$" and token[1] then
-               tk = input(token[1])
-            elseif tk == "extern" or not (tk:match("^[%w_]+$") or tk:match("^[,%[%]+*#<>!%-]$")) then
-               fail("unsupported operand '" .. tk .. "'")
-            end
-            if j > 1 and parts[j - 1]:match("[%w_%]]$") and tk:match("^[%w_%[]") then
-               tk = " " .. tk
-            end
-            parts[j] = tk
-         end
-         local operands = table.concat(parts)
-         if operands:find("->", 1, true) or (jit.arch == "x64" and operands:find("[<>]") and
-            not (op:match("^j") or op == "call" or op:match("^loop"))) then
-            fail("use local branch labels such as >1 or <1")
-         end
-         table.insert(lines, "|" .. op .. " " .. operands)
-      end
-   end
-   if body[#body].tk ~= "ret" then table.insert(lines, "|ret") end
-   args[2].tk = string.format("%q", encode(lines, body))
-
-   local module = at("op_funcall", "(")
-   module[B.OP.E1] = at("identifier", "require")
-   module[B.OP.E2] = at("expression_list", "(")
-   module[B.OP.E2][1] = at("string", '"teal.asm"')
-   local field = at("op_dot", ".")
-   field[B.OP.E1] = module
-   field[B.OP.E2] = at("identifier", "run")
-   local call = at("op_funcall", "(")
-   call[B.OP.E1] = field
-   call[B.OP.E2] = args
-   return call
-end
-
-return inline_asm
-
-end
-
 -- module teal.input from teal/input.lua
 package.preload["teal.input"] = function(...)
 
@@ -19771,17 +19561,11 @@ end
 function macro_eval.new_env(errs)
    local env = {
       macros = {
-         asm = function(body)
-            return require("teal.inline_asm").expand(body)
-         end,
          code = function(b)
             return b:as_table_block()
          end,
       },
-      signatures = {
-         code = { kinds = { "either" }, vararg = "" },
-         asm = { kinds = { "expr" }, vararg = "" },
-      },
+      signatures = { code = { kinds = { "either" }, vararg = "" } },
       imported_aliases = {},
       visited = {},
       keep_positions = nil,
@@ -19819,6 +19603,7 @@ function macro_eval.new_env(errs)
          next = next,
          xpcall = xpcall,
          print = print,
+         require = require,
          _VERSION = _VERSION,
 
          getmetatable = getmetatable,
@@ -19838,7 +19623,6 @@ function macro_eval.new_env(errs)
             difftime = os.difftime,
             time = os.time,
          },
-
 
 
 
@@ -24486,50 +24270,6 @@ do
       return paren
    end
 
-
-
-   local function read_asm_body(ps, i)
-      local body = new_block(ps, i, "asm_body")
-      i = i + 1
-      local instruction
-      while ps.tokens[i].kind ~= "$EOF$" and ps.tokens[i].tk ~= "}" do
-         local token = ps.tokens[i]
-         if token.tk == ";" then
-            instruction = nil
-            i = i + 1
-         elseif not instruction or token.y > ps.tokens[i - 1].y then
-            instruction = new_block(ps, i, "asm_instruction")
-            table.insert(body, instruction)
-            i = i + 1
-         else
-            local operand = new_block(ps, i, "asm_operand")
-            i = i + 1
-            if token.tk == "$" then
-               if ps.tokens[i].tk == "(" then
-
-
-                  local value = new_block(ps, i, "paren")
-                  local middle = ps.ternary_middle
-                  ps.ternary_middle = false
-                  i, value[BLOCK_INDEXES.PAREN.EXP] = read_expression_and_tk(ps, i + 1, ")")
-                  ps.ternary_middle = middle
-                  end_at(value, ps.tokens[i - 1])
-                  operand[1] = value
-               elseif ps.tokens[i].kind == "identifier" then
-                  i, operand[1] = i + 1, new_block(ps, i, "identifier")
-               else
-                  fail(ps, i, "asm!: expected a name or parenthesized expression after '$'")
-               end
-            end
-            end_at(operand, ps.tokens[i - 1])
-            table.insert(instruction, operand)
-            end_at(instruction, ps.tokens[i - 1])
-         end
-      end
-      end_at(body, ps.tokens[i])
-      return verify_tk(ps, i, "}"), body
-   end
-
    local function P(ps, i)
       local t1 = ps.tokens[i]
       if t1.kind == "$EOF$" then
@@ -24699,9 +24439,7 @@ do
                fail(ps, prev_i, "method-style macro invocation is not supported; use owner.macro!()")
                return i, failstore(ps, tkop, e1)
             end
-            if mname == "asm" and next_tk.tk == "{" and not ps.macro_scope.signatures.asm then
-               i, args[1] = read_asm_body(ps, i)
-            elseif next_tk.tk == "(" then
+            if next_tk.tk == "(" then
                local sig = find_macro_signature(ps, mname)
                if sig then
                   i, args = read_macro_args_with_sig(ps, i, sig)
