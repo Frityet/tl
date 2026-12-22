@@ -72,6 +72,7 @@ weakest to strongest:
 | `bitwise_xor` | Binary `~` |
 | `bitwise_and` | `&` |
 | `shift` | `<<`, `>>`, `~>>` |
+| `pipeline` | Same strength as `shift`, with a boundary for short functions |
 | `concatenation` or `concatenative` | `..` |
 | `additive` | `+`, `-` |
 | `multiplicative` | `*`, `/`, `//`, `%` |
@@ -79,8 +80,15 @@ weakest to strongest:
 | `exponentiation` or `power` | `^` |
 | `postfix` or `primary` | Calls, indexing, and field access |
 
+Use `Operator<infix, pipeline>` for a left-associative operator that takes a
+callback. When its right operand is an unparenthesized short function, the
+next pipeline operator ends the function body. Comparisons, arithmetic and
+logical operators stay inside the body. Parentheses, call arguments and
+`do ... end` blocks can contain their own pipelines. A standalone short
+function can also contain a pipeline without parentheses.
+
 Infix operators default to left associativity, including ones in the
-exponentiation group. An optional third parameter selects `left` or `right`:
+exponentiation group. Outside the `pipeline` group, an optional third parameter selects `left` or `right`.
 
 ````lua
 local macro (**)!(lhs: Expression, rhs: Expression): Operator<infix, exponentiation, right>

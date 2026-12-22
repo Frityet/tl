@@ -9,7 +9,7 @@ local record Operators end
 --- ```
 --- @param source Stream to transform.
 --- @param transform Function receiving the yielded values.
-macro Operators.(||>)!(source: Expression, transform: Expression): Operator<infix, shift>
+macro Operators.(||>)!(source: Expression, transform: Expression): Operator<infix, pipeline>
    return `($source):map($transform)`
 end
 
@@ -19,14 +19,14 @@ end
 --- ```
 --- @param source Stream to filter.
 --- @param predicate Function receiving the yielded values.
-macro Operators.(?>)!(source: Expression, predicate: Expression): Operator<infix, shift>
+macro Operators.(?>)!(source: Expression, predicate: Expression): Operator<infix, pipeline>
    return `($source):filter($predicate)`
 end
 
 --- Filter key/value pairs and yield the selected values.
 --- @param source Stream of key/value pairs.
 --- @param predicate Function receiving the key and value.
-macro Operators.(?>>)!(source: Expression, predicate: Expression): Operator<infix, shift>
+macro Operators.(?>>)!(source: Expression, predicate: Expression): Operator<infix, pipeline>
    return `($source):filter($predicate):values()`
 end
 
@@ -37,7 +37,7 @@ end
 --- ```
 --- @param source Stream to consume.
 --- @param reduction Numeric projection or a pair containing the seed and reducer.
-macro Operators.(+=>)!(source: Expression, reduction: Expression): Operator<infix, shift>
+macro Operators.(+=>)!(source: Expression, reduction: Expression): Operator<infix, pipeline>
    if reduction.kind == "literal_table" then
       local item = BLOCK_INDEXES.LITERAL_TABLE_ITEM
       local message = "+=> expects a sum callback or { initial, reducer }"

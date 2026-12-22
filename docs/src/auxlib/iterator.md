@@ -84,9 +84,10 @@ local macro (?>)! = require("auxlib.iterator.operators").(?>)!
 local macro (||>)! = require("auxlib.iterator.operators").(||>)!
 local macro (+=>)! = require("auxlib.iterator.operators").(+=>)!
 
-local odds = iterator.range(5) ?> n -> n % 2 == 1
-local doubled = odds ||> n -> n * 2
-local total = doubled +=> n -> n -- 18
+local total = iterator.range(5)
+   ?> n -> n % 2 == 1
+   ||> n -> n * 2
+   +=> n -> n -- 18
 ````
 
 | Expression | Method |
@@ -96,6 +97,11 @@ local total = doubled +=> n -> n -- 18
 | `s ?>> p` | `s:filter(p):values()` |
 | `s +=> f` | `s:sum(f)` |
 | `s +=> {seed, step}` | `s:reduce(seed, step)` |
+
+The operators chain from left to right. A short callback ends at the next
+iterator operator, so `s ||> n -> n * x +=> relu` means
+`s:map(n -> n * x):sum(relu)`. To run a pipeline inside a callback,
+put that pipeline in parentheses, as in `rows ||> row -> (iterator.array(row) +=> n -> n)`.
 
 General piping and field bindings live in [auxlib.operators](operators.md).
 

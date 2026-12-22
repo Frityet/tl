@@ -245,21 +245,54 @@ return projected, folded
       assert.equals(20, folded)
    end)
 
-   it('sums a projected scalar after a parenthesized map callback', function()
-      local positive, negative = run([[
+   local operators = [[
 local macro (||>)! = require('auxlib.iterator.operators').(||>)!
+local macro (?>)! = require('auxlib.iterator.operators').(?>)!
+local macro (?>>)! = require('auxlib.iterator.operators').(?>>)!
 local macro (+=>)! = require('auxlib.iterator.operators').(+=>)!
+]]
+
+   it('ends the map callback at the next iterator operator', function()
+      local positive, negative = run(operators .. [[
 local function relu(n: number): number
    return math.max(0, n)
 end
 local function nn(x: number): number
    const W = {1, 2}
-   return it.array(W) ||> (n -> n * x) +=> relu
+   return it.array(W) ||> n -> n * x +=> relu
 end
 return nn(3), nn(-3)
 ]])
       assert.equals(9, positive)
       assert.equals(0, negative)
+   end)
+
+   it('keeps comparisons and boolean expressions inside filter predicates', function()
+      assert.equals(10, run(operators .. [[
+return it.range(5) ?> n -> n > 1 and n < 4 ||> n -> n * 2 +=> n -> n
+]]))
+   end)
+
+   it('chains pair filters, maps and a seeded fold from left to right', function()
+      assert.equals(90, run(operators .. [[
+return it.from(ipairs(a))
+   ?>> |i, n| -> i > 1 and n > 0
+   ||> n -> n + 1
+   ||> n -> n * 2
+   +=> {0.0, |acc, n| -> acc + n * 3}
+]]))
+   end)
+
+   it('keeps a conditional in a map body before a sum', function()
+      assert.equals(12, run(operators .. [[
+return it.array(a) ||> n -> n > 1 ? n : -1 +=> n -> n
+]]))
+   end)
+
+   it('supports both parenthesized callbacks and nested pipelines', function()
+      assert.equals(14, run(operators .. [[
+return it.array(a) ||> n -> (it.once(n) +=> v -> v) +=> (n -> n)
+]]))
    end)
 
    it('types sum projections over one and two values', function()

@@ -474,3 +474,39 @@ describe('custom operators declared by macros', function()
       return 1 @ 2]], 'statements in an expression context')
    end)
 end)
+
+describe('pipeline operators', function()
+   local apply = declaration('then_do', '($rhs)($lhs)', 'infix', 'pipeline')
+   local twice = 'local function twice(n: integer): integer return n * 2 end\n'
+
+   it('delimits a short function at the next pipeline operator', function()
+      assert.equals(14, run(apply .. twice .. [[
+         return 3 then_do |n: integer| -> n * 2 + 1 then_do twice
+      ]]))
+   end)
+
+   it('leaves standalone short functions free to contain pipelines', function()
+      assert.equals(6, run(apply .. twice .. [[
+         local f = |n: integer| -> n then_do twice
+         return f(3)
+      ]]))
+   end)
+
+   it('accepts a pipeline in a nested call argument', function()
+      assert.equals(14, run(apply .. twice .. [[
+         return 3 then_do |n: integer| -> math.abs(n then_do twice) + 1 then_do twice
+      ]]))
+   end)
+
+   it('keeps other shift-precedence operators inside a callback', function()
+      local add = declaration('plus', '$lhs + $rhs', 'infix', 'shift')
+      assert.equals(10, run(apply .. twice .. add .. [[
+         return 3 then_do |n: integer| -> n plus 2 then_do twice
+      ]]))
+   end)
+
+   it('rejects pipeline declarations without left-associative infix syntax', function()
+      rejects(declaration('stage', '$lhs', 'prefix', 'pipeline'), 'left%-associative infix')
+      rejects(declaration('stage', '$lhs', 'infix', 'pipeline', 'right'), 'left%-associative infix')
+   end)
+end)

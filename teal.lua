@@ -2869,6 +2869,7 @@ local BLOCK_INDEXES = {
       FIXITY = 2,
       PRECEDENCE = 3,
       ASSOCIATIVITY = 4,
+      PIPELINE = 5,
    },
    CAST = {
       TYPE = 1,
@@ -22345,6 +22346,7 @@ local macro_eval = require("teal.macro_eval")
 
 
 
+
 local reader = {}
 
 
@@ -22834,7 +22836,7 @@ end
 local operator_precedences = {
    conditional = 0, logical_or = 1, disjunction = 1, logical_and = 2, conjunction = 2,
    comparison = 3, relational = 3, bitwise_or = 4, bitwise_xor = 5, bitwise_and = 6,
-   shift = 7, concatenation = 8, concatenative = 8, additive = 9,
+   shift = 7, pipeline = 7, concatenation = 8, concatenative = 8, additive = 9,
    multiplicative = 10, unary = 11, exponentiation = 12, power = 12,
    postfix = 100, primary = 100,
 }
@@ -23048,6 +23050,10 @@ local function read_operator_annotation(ps, node, key)
       operator_error(ps, args[3], "only infix operators accept associativity")
       return nil
    end
+   if group == "pipeline" and (fixity ~= "infix" or associativity ~= "left") then
+      operator_error(ps, annotation, "pipeline operators must be left-associative infix operators")
+      return nil
+   end
    local params = node[BLOCK_INDEXES.LOCAL_MACRO.ARGS]
    local wanted = fixity == "infix" and 2 or 1
    local valid = params and #params == wanted
@@ -23066,7 +23072,7 @@ local function read_operator_annotation(ps, node, key)
    end
    return {
       symbol = symbol, fixity = fixity, precedence = precedence,
-      right_associative = associativity == "right",
+      right_associative = associativity == "right", pipeline = group == "pipeline",
       binding = "@operator:" .. ps.filename .. ":" .. tostring(node.y) .. ":" .. tostring(node.x) .. ":" .. key,
    }
 end
@@ -23081,6 +23087,7 @@ local function operator_spec_block(owner, spec)
    node[slots.FIXITY] = leaf("identifier", spec.fixity)
    node[slots.PRECEDENCE] = leaf("integer", tostring(spec.precedence))
    node[slots.ASSOCIATIVITY] = leaf("identifier", spec.right_associative and "right" or "left")
+   if spec.pipeline then node[slots.PIPELINE] = leaf("identifier", "pipeline") end
    return node
 end
 
@@ -23093,6 +23100,7 @@ local function operator_spec_from_block(node)
       fixity = node[slots.FIXITY].tk,
       precedence = tonumber(node[slots.PRECEDENCE].tk),
       right_associative = node[slots.ASSOCIATIVITY].tk == "right",
+      pipeline = node[slots.PIPELINE] ~= nil,
    }
 end
 
@@ -24616,11 +24624,11 @@ read_macro_quote = function(ps, i)
    return i + 1, node
 end
 
-local function read_literal(ps, i)
+local function read_literal(ps, i, pipeline)
    local tk = ps.tokens[i].tk
    local kind = ps.tokens[i].kind
    if (kind == "identifier" and ps.tokens[i + 1].tk == "->") or tk == "|" or tk == "||" then
-      return read_short_function(ps, i)
+      return read_short_function(ps, i, pipeline)
    elseif kind == "identifier" then
       return verify_kind(ps, i, "identifier")
    elseif kind == "string" then
@@ -24773,7 +24781,7 @@ do
       return paren
    end
 
-   local function P(ps, i)
+   local function P(ps, i, pipeline)
       local t1 = ps.tokens[i]
       if t1.kind == "$EOF$" then
          return i
@@ -24834,7 +24842,7 @@ do
          local paren = { f = ps.filename, y = t1.y, x = t1.x, kind = "paren", [BLOCK_INDEXES.PAREN.EXP] = e1 }
          e1 = paren
       else
-         i, e1 = read_literal(ps, i)
+         i, e1 = read_literal(ps, i, pipeline)
       end
 
       if not e1 then
@@ -25094,12 +25102,16 @@ do
       return i, lhs
    end
 
-   local function next_operator(ps, i)
+   local function next_operator(ps, i, stop_pipeline)
       if ps.custom_operators then
          local postfix, postfix_width = find_operator(ps, i, "postfix")
          local infix, infix_width = find_operator(ps, i, "infix")
          local spec = postfix or infix
          if infix and postfix and #infix.symbol > #postfix.symbol then spec = infix end
+
+
+
+         if stop_pipeline and spec and spec.pipeline then return nil end
          if spec then return spec.precedence, spec.right_associative, spec, spec == postfix and postfix_width or infix_width, spec.fixity end
       end
       local tk = ps.tokens[i].tk
@@ -25107,9 +25119,9 @@ do
       return precedences[2][tk], is_right_assoc[tk], nil, 1, "infix"
    end
 
-   E = function(ps, i, lhs, min_precedence, first)
+   E = function(ps, i, lhs, min_precedence, first, stop_pipeline)
       while true do
-         local precedence, right, custom, width, fixity = next_operator(ps, i)
+         local precedence, right, custom, width, fixity = next_operator(ps, i, stop_pipeline)
          if not precedence or precedence < min_precedence then break end
          local token = ps.tokens[i]
          i = i + width
@@ -25118,12 +25130,12 @@ do
          else
             local rhs
             local rhs_first = ps.tokens[i]
-            i, rhs = P(ps, i)
+            i, rhs = P(ps, i, custom and custom.pipeline)
             if not rhs then return fail(ps, i, "expected an expression") end
             while true do
-               local next_prec = next_operator(ps, i)
+               local next_prec = next_operator(ps, i, stop_pipeline)
                if not next_prec or next_prec < precedence or (next_prec == precedence and not right) then break end
-               i, rhs = E(ps, i, rhs, next_prec, rhs_first)
+               i, rhs = E(ps, i, rhs, next_prec, rhs_first, stop_pipeline)
                if not rhs then return fail(ps, i, "expected an expression") end
             end
             if custom then
@@ -25138,12 +25150,12 @@ do
       return i, lhs
    end
 
-   read_expression = function(ps, i)
+   read_expression = function(ps, i, _list_index, stop_pipeline)
       local lhs
       local istart = i
       i, lhs = P(ps, i)
       if lhs then
-         i, lhs = E(ps, i, lhs, 0, ps.tokens[istart])
+         i, lhs = E(ps, i, lhs, 0, ps.tokens[istart], stop_pipeline)
       end
       if lhs and ps.tokens[i].tk == "?" then
          local conditional = new_block(ps, i, "conditional")
@@ -25153,7 +25165,7 @@ do
          i, conditional[2] = read_expression(ps, i + 1)
          ps.ternary_middle = middle
          i = verify_tk(ps, i, ":")
-         i, conditional[3] = read_expression(ps, i)
+         i, conditional[3] = read_expression(ps, i, nil, stop_pipeline)
          lhs = conditional
          mark_source(ps, lhs, ps.tokens[istart], ps.tokens[i - 1])
       end
@@ -25168,7 +25180,7 @@ do
    end
 end
 
-read_short_function = function(ps, i)
+read_short_function = function(ps, i, pipeline)
    local node = new_block(ps, i, "function")
    node[BLOCK_INDEXES.FUNCTION.SHORT] = new_block(ps, i, "short_function")
    local args = new_block(ps, i, "argument_list")
@@ -25203,7 +25215,7 @@ read_short_function = function(ps, i)
       i = verify_tk(ps, i, "end")
    else
       local exp
-      i, exp = read_expression(ps, i)
+      i, exp = read_expression(ps, i, nil, pipeline)
       local ret = new_block(ps, i - 1, "return")
       ret[BLOCK_INDEXES.RETURN.EXPS] = new_block(ps, i - 1, "expression_list")
       ret[BLOCK_INDEXES.RETURN.EXPS][1] = exp
@@ -26217,7 +26229,7 @@ local function bind_macro_alias(ps, node, signature)
       local original = signature.operator
       local spec = {
          symbol = symbol, fixity = original.fixity, precedence = original.precedence,
-         right_associative = original.right_associative,
+         right_associative = original.right_associative, pipeline = original.pipeline,
          binding = "@operator:" .. ps.filename .. ":" .. tostring(node.y) .. ":" .. tostring(node.x) .. ":" .. name.tk,
       }
       node[BLOCK_INDEXES.LOCAL_MACRO.OPERATOR] = operator_spec_block(node, spec)

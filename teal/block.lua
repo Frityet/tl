@@ -309,6 +309,7 @@ local BLOCK_INDEXES = {
       FIXITY = 2,
       PRECEDENCE = 3,
       ASSOCIATIVITY = 4,
+      PIPELINE = 5,
    },
    CAST = {
       TYPE = 1,
