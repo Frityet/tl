@@ -230,16 +230,22 @@ end
 
 -- Bind a direct trailing pack to the remaining positions in the other list.
 -- Work on fresh lists: signatures and nominal arguments are shared between calls.
-local function infer_tail(ck: TypeChecker, pattern: {Type}, actual: {Type}): {Type}, {Error}
+function relations.infer_tail(ck: TypeChecker, pattern: {Type}, actual: {Type}): {Type}, {Error}
    local last = pattern[#pattern]
    if not (last and last is PackExpansionType and last.parameter) then return pattern end
-   local item = last.pattern
-   if not item is TypeVarType then return pattern end
    local name = last.parameter.typevar
    local var = ck:find_var(name, "check_only")
    if not var then return pattern end
    local binding = var.t
-   if binding.typename == "unresolved_typearg" then
+   local item = last.pattern
+   if not item is TypeVarType then
+      -- A mapped expansion cannot infer its input by reversing the pattern.
+      -- A preceding argument can already have bound it, though.
+      if not binding is TupleType then return pattern end
+      local mapped, errs = ck:resolve_typevars(last)
+      if errs then return pattern, errs end
+      binding = mapped
+   elseif binding.typename == "unresolved_typearg" then
       if #actual < #pattern - 1 then return pattern end
       local members: {Type} = {}
       for i = #pattern, #actual do
@@ -268,9 +274,9 @@ end
 
 local function match_packs(ck: TypeChecker, a: {Type}, b: {Type}): {Type}, {Type}, {Error}
    local errs: {Error}
-   b, errs = infer_tail(ck, b, a)
+   b, errs = relations.infer_tail(ck, b, a)
    if errs then return a, b, errs end
-   a, errs = infer_tail(ck, a, b)
+   a, errs = relations.infer_tail(ck, a, b)
    return a, b, errs
 end
 

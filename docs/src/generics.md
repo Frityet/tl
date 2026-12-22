@@ -83,6 +83,19 @@ local zero_args: Fn<integer>
 Leave out the pack's arguments to use an empty pack. You can constrain its
 entries with `...Ts is Interface`. The constraint applies to each entry.
 
+In a function declaration, use `...: Ts` to accept a pack of arguments and
+`(Ts...)` to return them. Each call infers a fresh pack. As in Lua, only the
+last expression in an argument or return list can contribute multiple values.
+
+````teal
+local function echo<...Ts>(...: Ts): (Ts...)
+   return ...
+end
+
+echo()
+local count, name, active: integer, string, boolean = echo(42, "answer", true)
+````
+
 Put `, ...` after a tuple entry to repeat a type pattern once per member of
 the pack. Use one pack per expansion. Every occurrence of its name in the
 pattern uses the same member.

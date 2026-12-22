@@ -1705,6 +1705,9 @@ end
 
 function types.show_arity(f: FunctionType): string
    local nfargs = #f.args.tuple
+   if f.args.has_pack then
+      return f.min_arity > 0 and "at least " .. f.min_arity or "any number"
+   end
    if f.min_arity < nfargs then
       if f.min_arity > 0 then
          return "at least " .. f.min_arity .. (f.args.is_va and "" or " and at most " .. nfargs)

@@ -230,16 +230,22 @@ end
 
 
 
-local function infer_tail(ck, pattern, actual)
+function relations.infer_tail(ck, pattern, actual)
    local last = pattern[#pattern]
    if not (last and last.typename == "pack_expansion" and last.parameter) then return pattern end
-   local item = last.pattern
-   if not (item.typename == "typevar") then return pattern end
    local name = last.parameter.typevar
    local var = ck:find_var(name, "check_only")
    if not var then return pattern end
    local binding = var.t
-   if binding.typename == "unresolved_typearg" then
+   local item = last.pattern
+   if not (item.typename == "typevar") then
+
+
+      if not (binding.typename == "tuple") then return pattern end
+      local mapped, errs = ck:resolve_typevars(last)
+      if errs then return pattern, errs end
+      binding = mapped
+   elseif binding.typename == "unresolved_typearg" then
       if #actual < #pattern - 1 then return pattern end
       local members = {}
       for i = #pattern, #actual do
@@ -268,9 +274,9 @@ end
 
 local function match_packs(ck, a, b)
    local errs
-   b, errs = infer_tail(ck, b, a)
+   b, errs = relations.infer_tail(ck, b, a)
    if errs then return a, b, errs end
-   a, errs = infer_tail(ck, a, b)
+   a, errs = relations.infer_tail(ck, a, b)
    return a, b, errs
 end
 

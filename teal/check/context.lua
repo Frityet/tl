@@ -1357,6 +1357,19 @@ do
             local n_ys = #yt
 
             for i = from, math.max(n_xs, n_ys) do
+
+
+               if xs.has_pack and i == n_xs then
+
+
+                  if mode == "return" then break end
+                  local expanded, pack_errors = relations.infer_tail(self, xt, yt)
+                  if pack_errors then
+                     self.errs:add_prefixing(w, pack_errors, "", errs)
+                     return nil, errs
+                  end
+                  xt = expanded
+               end
                local pos = i + delta
                local x = xt[i] or (xs.is_va and xt[n_xs]) or a_type(w, "nil", {})
                local y = yt[i] or (ys.is_va and yt[n_ys])
@@ -1430,7 +1443,8 @@ do
             self:add_self_type(w, selftype)
          end
 
-         local fargs = (or_args or f.args).tuple
+         local params = or_args or f.args
+         local fargs = params.tuple
          if f.is_method and is_method_mismatch(self, w, arg1, fargs[1], cm) then
             return false
          end
@@ -1439,7 +1453,7 @@ do
          local wanted = #fargs
          local min_arity = self.feat_arity and f.min_arity or 0
 
-         if given < min_arity or (given > wanted and not (or_args or f.args).is_va) then
+         if given < min_arity or (given > wanted and not (params.is_va or params.has_pack)) then
             return nil, { errors.at(w, "wrong number of arguments (given " .. given .. ", expects " .. types.show_arity(f) .. ")") }
          end
 
@@ -1496,11 +1510,11 @@ do
 
                if (not tried[i]) and
 
-                  ((pass == 1 and given == wanted) or
+                  ((pass == 1 and given == wanted and not f.args.has_pack) or
 
-                  (pass == 2 and (given < wanted and given >= min_arity)) or
+                  (pass == 2 and (given < wanted and given >= min_arity and not f.args.has_pack)) or
 
-                  (pass == 3 and (f.args.is_va and given > wanted))) then
+                  (pass == 3 and ((f.args.is_va and given > wanted) or (f.args.has_pack and given >= min_arity)))) then
 
                   local ok, errs = check_call(self, w, wargs, f, args, expected_rets, cm, argdelta, or_args, or_rets)
                   if ok then
@@ -2086,7 +2100,7 @@ function Context:record_yields(node, values)
 end
 
 function Context:add_internal_function_variables(node, args, keep_literal)
-   self:add_var(nil, "@is_va", a_type(node, args.is_va and "any" or "nil", {}))
+   self:add_var(nil, "@is_va", a_type(node, (args.is_va or args.has_pack) and "any" or "nil", {}))
    node.inferred_yields = nil
    local returns = self:add_var((node.short_function or node.infer_returns) and node or nil, "@return", node.rets or a_type(node, "tuple", { tuple = {} }), nil, nil, keep_literal)
    returns.declared_at = node

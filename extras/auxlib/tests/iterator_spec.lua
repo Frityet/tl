@@ -220,3 +220,83 @@ local s = it.from(pairs(t))
       }) do assert.is_true(#check(prefix .. bad).type_errors > 0, bad) end
    end)
 end)
+
+describe('iterator callback packs', function()
+   local prefix = [[
+local it = require('auxlib.iterator')
+local a: {number} = {1, 4, 9}
+local b: {number} = {4, 9, 16}
+]]
+   local function run(source)
+      local result = check(prefix .. source)
+      assert.same({}, result.type_errors)
+      local lua = assert(tl.generate(result.ast, '5.1'))
+      return assert(loadstring(lua))()
+   end
+
+   it('accepts a single zip_with result followed by a projection or fold', function()
+      local projected, folded = run([[
+local projected: number = it.array(a):zip_with(it.array(b), |x, y| -> x * y):sum(math.sqrt)
+local folded: number = it.array(a):zip_with(it.array(b), |x, y| -> x * y)
+   :reduce(0.0, |acc, n| -> acc + math.sqrt(n))
+return projected, folded
+]])
+      assert.equals(20, projected)
+      assert.equals(20, folded)
+   end)
+
+   it('types sum projections over one and two values', function()
+      local squares, products = run([[
+local squares: number = it.array(a):sum(|n| -> n * n)
+local products: number = it.from(ipairs(a)):sum(|i, n| -> n * b[i])
+return squares, products
+]])
+      assert.equals(98, squares)
+      assert.equals(184, products)
+   end)
+
+   it('keeps key and value types from a two-result zip_with', function()
+      assert.same({['1']=4, ['4']=9, ['9']=16}, run([[
+local out: {string:number} = it.array(a):zip_with(it.array(b), |x, y| -> do
+   return tostring(x), y
+end):to_map()
+return out
+]]))
+   end)
+
+   it('expands a wide zip_with result before mapping back to a scalar', function()
+      assert.same({'1', '9', '16'}, run([[
+local out: {string} = it.array(a):zip_with(it.array(b), |x, y| -> do
+   return tostring(x), y, x > 1
+end):map(|s, n, use_y| -> use_y and tostring(n) or s):to_array()
+return out
+]]))
+   end)
+
+   it('preserves a nil slot through a mapped callback and reduce', function()
+      assert.equals(43, run([[
+local total: number = it.array(a):map(|n| -> do return n, nil, n * 2 end)
+   :reduce(1.0, |acc, n, gap, twice| -> acc + n + (gap ?? twice))
+return total
+]]))
+   end)
+
+   it('enumerates a pair and passes all three values to map', function()
+      assert.equals(26, run([[
+return it.from(ipairs(a)):enumerate():map(|pos, i, n| -> pos + i + n):sum()
+]]))
+   end)
+
+   for _, case in ipairs({
+      {'an empty map result', 'it.array(a):map(|n| -> do end):count()'},
+      {'an empty zip_with result', 'it.array(a):zip_with(it.array(b), |x, y| -> do end):count()'},
+      {'collecting a pair as an array', 'it.array(a):zip_with(it.array(b), |x, y| -> do return x, y end):to_array()'},
+      {'using a projected number as a string', 'it.array(a):zip_with(it.array(b), |x, y| -> x * y):sum(|n| -> tonumber(n:upper()) or 0)'},
+      {'using the second result as a number', 'it.array(a):map(|n| -> do return n, tostring(n) end):map(|n, s| -> n * s):sum()'},
+   }) do
+      it('rejects ' .. case[1], function()
+         local result = check(prefix .. 'return ' .. case[2])
+         assert.is_true(#result.type_errors > 0, case[2])
+      end)
+   end
+end)

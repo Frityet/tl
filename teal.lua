@@ -4852,6 +4852,19 @@ do
             local n_ys = #yt
 
             for i = from, math.max(n_xs, n_ys) do
+
+
+               if xs.has_pack and i == n_xs then
+
+
+                  if mode == "return" then break end
+                  local expanded, pack_errors = relations.infer_tail(self, xt, yt)
+                  if pack_errors then
+                     self.errs:add_prefixing(w, pack_errors, "", errs)
+                     return nil, errs
+                  end
+                  xt = expanded
+               end
                local pos = i + delta
                local x = xt[i] or (xs.is_va and xt[n_xs]) or a_type(w, "nil", {})
                local y = yt[i] or (ys.is_va and yt[n_ys])
@@ -4925,7 +4938,8 @@ do
             self:add_self_type(w, selftype)
          end
 
-         local fargs = (or_args or f.args).tuple
+         local params = or_args or f.args
+         local fargs = params.tuple
          if f.is_method and is_method_mismatch(self, w, arg1, fargs[1], cm) then
             return false
          end
@@ -4934,7 +4948,7 @@ do
          local wanted = #fargs
          local min_arity = self.feat_arity and f.min_arity or 0
 
-         if given < min_arity or (given > wanted and not (or_args or f.args).is_va) then
+         if given < min_arity or (given > wanted and not (params.is_va or params.has_pack)) then
             return nil, { errors.at(w, "wrong number of arguments (given " .. given .. ", expects " .. types.show_arity(f) .. ")") }
          end
 
@@ -4991,11 +5005,11 @@ do
 
                if (not tried[i]) and
 
-                  ((pass == 1 and given == wanted) or
+                  ((pass == 1 and given == wanted and not f.args.has_pack) or
 
-                  (pass == 2 and (given < wanted and given >= min_arity)) or
+                  (pass == 2 and (given < wanted and given >= min_arity and not f.args.has_pack)) or
 
-                  (pass == 3 and (f.args.is_va and given > wanted))) then
+                  (pass == 3 and ((f.args.is_va and given > wanted) or (f.args.has_pack and given >= min_arity)))) then
 
                   local ok, errs = check_call(self, w, wargs, f, args, expected_rets, cm, argdelta, or_args, or_rets)
                   if ok then
@@ -5581,7 +5595,7 @@ function Context:record_yields(node, values)
 end
 
 function Context:add_internal_function_variables(node, args, keep_literal)
-   self:add_var(nil, "@is_va", a_type(node, args.is_va and "any" or "nil", {}))
+   self:add_var(nil, "@is_va", a_type(node, (args.is_va or args.has_pack) and "any" or "nil", {}))
    node.inferred_yields = nil
    local returns = self:add_var((node.short_function or node.infer_returns) and node or nil, "@return", node.rets or a_type(node, "tuple", { tuple = {} }), nil, nil, keep_literal)
    returns.declared_at = node
@@ -6489,16 +6503,22 @@ end
 
 
 
-local function infer_tail(ck, pattern, actual)
+function relations.infer_tail(ck, pattern, actual)
    local last = pattern[#pattern]
    if not (last and last.typename == "pack_expansion" and last.parameter) then return pattern end
-   local item = last.pattern
-   if not (item.typename == "typevar") then return pattern end
    local name = last.parameter.typevar
    local var = ck:find_var(name, "check_only")
    if not var then return pattern end
    local binding = var.t
-   if binding.typename == "unresolved_typearg" then
+   local item = last.pattern
+   if not (item.typename == "typevar") then
+
+
+      if not (binding.typename == "tuple") then return pattern end
+      local mapped, errs = ck:resolve_typevars(last)
+      if errs then return pattern, errs end
+      binding = mapped
+   elseif binding.typename == "unresolved_typearg" then
       if #actual < #pattern - 1 then return pattern end
       local members = {}
       for i = #pattern, #actual do
@@ -6527,9 +6547,9 @@ end
 
 local function match_packs(ck, a, b)
    local errs
-   b, errs = infer_tail(ck, b, a)
+   b, errs = relations.infer_tail(ck, b, a)
    if errs then return a, b, errs end
-   a, errs = infer_tail(ck, a, b)
+   a, errs = relations.infer_tail(ck, a, b)
    return a, b, errs
 end
 
@@ -8440,6 +8460,7 @@ local TL_DEBUG = tldebug.TL_DEBUG
 
 
 local targets = require("teal.gen.targets")
+local relations = require("teal.check.relations")
 local types = require("teal.types")
 
 
@@ -9052,6 +9073,7 @@ local function flat_tuple(w, vt)
          table.insert(rt, v)
       end
       ret.is_va = last.is_va
+      ret.has_pack = last.has_pack
    else
       rt[n_vals] = vt[n_vals]
    end
@@ -9429,7 +9451,14 @@ local function contextual_function(self, expected)
          local def = declaration.def
 
 
-         if def.typename == "generic" and #resolved.typevals ~= #def.typeargs then return nil end
+         if def.typename == "generic" then
+            local count = #def.typeargs
+            if def.typeargs[count].is_pack then
+               if #resolved.typevals < count - 1 then return nil end
+            elseif #resolved.typevals ~= count then
+               return nil
+            end
+         end
       end
    end
    local structural = self:to_structural(resolved or expected)
@@ -9482,6 +9511,25 @@ local function callback_literal(node)
    return false
 end
 
+
+
+local function callback_overload(node, poly)
+   local args = node.e2
+   if not args[1] or not callback_literal(args[#args]) then return nil end
+   local given = #args + ((node.e1.op and node.e1.op.op == ":") and 1 or 0)
+   local candidate
+   for _, entry in ipairs(poly.types) do
+      local f = entry
+      if entry.typename == "generic" then f = entry.t end
+      if f.typename == "function" and given >= f.min_arity and
+         (given <= #f.args.tuple or f.args.is_va or f.args.has_pack) then
+         if candidate or entry.typename == "generic" then return nil end
+         candidate = f
+      end
+   end
+   return candidate
+end
+
 local function non_nil_type(self, node, t)
    t = untuple(t)
    local structural = self:to_structural(t)
@@ -9527,6 +9575,13 @@ local function count_scope_vars(self)
       end
    end
    return n
+end
+
+local function variadic_pattern(pattern)
+   if not pattern or simple_types[pattern.typename] or pattern.typename == "pack_expansion" then return pattern end
+   return a_type(pattern, "pack_expansion", {
+      pattern = pattern, variadic = true,
+   })
 end
 
 visit_node.cbs = {
@@ -10046,6 +10101,11 @@ visit_node.cbs = {
          local vatype
          if n_expected > 0 then
             vatype = expected.is_va and expected.tuple[n_expected]
+         end
+
+         if expected.has_pack and not got.has_pack then
+            self.errs:add(node, what .. ": expected a forwarded type pack, got %s", got)
+            return NONE
          end
 
          if n_got > n_expected and (not self.feat_lax) and not vatype then
@@ -10727,6 +10787,8 @@ visit_node.cbs = {
          elseif node.op.op == "@funcall" then
             if e1type.typename == "generic" then
                e1type = self:apply_generic(node, e1type)
+            elseif e1type.typename == "poly" then
+               e1type = callback_overload(node, e1type) or e1type
             end
             if e1type.typename == "function" then
                local argdelta = (node.e1.op and node.e1.op.op == ":") and -1 or 0
@@ -10734,7 +10796,11 @@ visit_node.cbs = {
 
                   self:is_a(e1type.rets, node.expected)
                end
-               local e1args = e1type.args.tuple
+
+
+               local params = e1type.args
+               if params.has_pack then params = self:infer_at(node, params) end
+               local e1args = params.tuple
                local has_callback = false
                for _, argument in ipairs(node.e2) do
                   if callback_literal(argument) then has_callback = true end
@@ -10742,6 +10808,7 @@ visit_node.cbs = {
                if has_callback then
                   local expected_args = a_type(node.e2, "tuple", { tuple = {} })
                   expected_args.is_va = e1type.args.is_va
+                  expected_args.has_pack = params.has_pack
                   for i, typ in ipairs(e1args) do
                      if i + argdelta > 0 then expected_args.tuple[i + argdelta] = typ end
                   end
@@ -10750,7 +10817,7 @@ visit_node.cbs = {
                local at = argdelta
                for _, typ in ipairs(e1args) do
                   at = at + 1
-                  if node.e2[at] then
+                  if node.e2[at] and not (typ.typename == "pack_expansion") then
                      node.e2[at].expected = self:infer_at(node.e2[at], typ)
                   end
                end
@@ -11262,6 +11329,11 @@ visit_node.cbs = {
       end,
    },
    ["argument"] = {
+      before = function(self, node)
+         if self.has_type_packs and node.tk == "..." then
+            node.argtype = variadic_pattern(node.argtype)
+         end
+      end,
       after = function(self, node, children)
          local t = children[1]
          if not t then
@@ -11284,7 +11356,13 @@ visit_node.cbs = {
                self:add_var(node, node.name.tk, pack_table, "const").is_func_arg = true
                is_named_vararg = true
             end
-            t = a_vararg(node, { t })
+            if t.typename == "pack_expansion" then
+               local pack = a_type(node, "tuple", { tuple = { t } })
+               pack.has_pack = true
+               t = pack
+            else
+               t = a_vararg(node, { t })
+            end
          elseif node.opt and self.feat_strict_nil then
             t = add_optional_nil(self, node, t)
          end
@@ -11429,6 +11507,7 @@ visit_node.cbs["expression_list"] = {
       if not expected or not (expected.typename == "tuple") then return end
       local expected_args = expected
       local function formal(i)
+         if expected_args.has_pack and i == #expected_args.tuple then return nil end
          return expected_args.tuple[i] or (expected_args.is_va and expected_args.tuple[#expected_args.tuple])
       end
       for i = 1, #node do
@@ -11444,6 +11523,17 @@ visit_node.cbs["expression_list"] = {
                if typ then self:is_a(untuple(actual), typ) end
             end
          end
+      end
+      if expected_args.has_pack and callback_literal(node[index]) then
+
+
+         local values = {}
+         for i = 1, #node do
+            if not children[i] and i >= #expected_args.tuple then return end
+            values[i] = children[i] or expected_args.tuple[i]
+         end
+         local actual = flat_tuple(node, values)
+         relations.infer_tail(self, expected_args.tuple, actual.tuple)
       end
       local typ = formal(index)
       if typ then node[index].expected = self:infer_at(node[index], typ) end
@@ -11525,12 +11615,7 @@ end
 local function visit_variadic_type(tuple)
    if not tuple.is_va then return end
    local index = #tuple.tuple
-   local pattern = tuple.tuple[index]
-   if pattern and not simple_types[pattern.typename] then
-      tuple.tuple[index] = a_type(pattern, "pack_expansion", {
-         pattern = pattern, variadic = true,
-      })
-   end
+   tuple.tuple[index] = variadic_pattern(tuple.tuple[index])
 end
 
 local function finish_variadic_type(tuple)
@@ -11826,7 +11911,17 @@ visit_type.cbs["thread"] = default_type_visitor
 visit_type.cbs["emptytable"] = default_type_visitor
 visit_type.cbs["literal_table_item"] = default_type_visitor
 visit_type.cbs["unresolved_emptytable_value"] = default_type_visitor
-visit_type.cbs["tuple"] = default_type_visitor
+
+
+visit_type.cbs["tuple"] = {
+   before = function(self, typ)
+      if self.has_type_packs then visit_variadic_type(typ) end
+   end,
+   after = function(_, typ)
+      finish_variadic_type(typ)
+      return typ
+   end,
+}
 visit_type.cbs["poly"] = default_type_visitor
 visit_type.cbs["any"] = default_type_visitor
 visit_type.cbs["unknown"] = default_type_visitor
@@ -30193,6 +30288,9 @@ end
 
 function types.show_arity(f)
    local nfargs = #f.args.tuple
+   if f.args.has_pack then
+      return f.min_arity > 0 and "at least " .. f.min_arity or "any number"
+   end
    if f.min_arity < nfargs then
       if f.min_arity > 0 then
          return "at least " .. f.min_arity .. (f.args.is_va and "" or " and at most " .. nfargs)

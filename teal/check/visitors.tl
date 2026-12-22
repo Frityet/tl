@@ -13,6 +13,7 @@ local type errors = require("teal.errors")
 local type Where = errors.Where
 
 local targets = require("teal.gen.targets")
+local relations = require("teal.check.relations")
 local types = require("teal.types")
 local type Type = types.Type
 local type GenericType = types.GenericType
@@ -625,6 +626,7 @@ local function flat_tuple(w: Where, vt: {FirstClassType | TupleType}): TupleType
          table.insert(rt, v)
       end
       ret.is_va = last.is_va
+      ret.has_pack = last.has_pack
    else
       rt[n_vals] = vt[n_vals]
    end
@@ -1002,7 +1004,14 @@ local function contextual_function(self: Context, expected: Type): FunctionType
          local def = declaration.def
          -- This is a speculative contextual lookup. Invalid generic arity is
          -- diagnosed by the enclosing call at its original declaration.
-         if def is GenericType and #resolved.typevals ~= #def.typeargs then return nil end
+         if def is GenericType then
+            local count = #def.typeargs
+            if def.typeargs[count].is_pack then
+               if #resolved.typevals < count - 1 then return nil end
+            elseif #resolved.typevals ~= count then
+               return nil
+            end
+         end
       end
    end
    local structural = self:to_structural(resolved or expected)
@@ -1055,6 +1064,25 @@ local function callback_literal(node: Node): boolean
    return false
 end
 
+-- Only use an overload for contextual typing when arity alone selects
+-- one signature. The full overload check still runs after the arguments.
+local function callback_overload(node: Node, poly: PolyType): FunctionType
+   local args = node.e2
+   if not args[1] or not callback_literal(args[#args]) then return nil end
+   local given = #args + ((node.e1.op and node.e1.op.op == ":") and 1 or 0)
+   local candidate: FunctionType
+   for _, entry in ipairs(poly.types) do
+      local f: Type = entry
+      if entry is GenericType then f = entry.t end
+      if f is FunctionType and given >= f.min_arity and
+         (given <= #f.args.tuple or f.args.is_va or f.args.has_pack) then
+         if candidate or entry is GenericType then return nil end
+         candidate = f
+      end
+   end
+   return candidate
+end
+
 local function non_nil_type(self: Context, node: Node, t: Type): Type
    t = untuple(t)
    local structural = self:to_structural(t)
@@ -1100,6 +1128,13 @@ local function count_scope_vars(self: Context): integer
       end
    end
    return n
+end
+
+local function variadic_pattern(pattern: Type): Type
+   if not pattern or simple_types[pattern.typename] or pattern is PackExpansionType then return pattern end
+   return a_type(pattern, "pack_expansion", {
+      pattern = pattern, variadic = true,
+   } as PackExpansionType)
 end
 
 visit_node.cbs = {
@@ -1619,6 +1654,11 @@ visit_node.cbs = {
          local vatype: Type
          if n_expected > 0 then
             vatype = expected.is_va and expected.tuple[n_expected]
+         end
+
+         if expected.has_pack and not got.has_pack then
+            self.errs:add(node, what .. ": expected a forwarded type pack, got %s", got)
+            return NONE
          end
 
          if n_got > n_expected and (not self.feat_lax) and not vatype then
@@ -2300,6 +2340,8 @@ visit_node.cbs = {
          elseif node.op.op == "@funcall" then
             if e1type is GenericType then
                e1type = self:apply_generic(node, e1type)
+            elseif e1type is PolyType then
+               e1type = callback_overload(node, e1type) or e1type
             end
             if e1type is FunctionType then
                local argdelta = (node.e1.op and node.e1.op.op == ":") and -1 or 0
@@ -2307,7 +2349,11 @@ visit_node.cbs = {
                   -- this forces typevars in function return types
                   self:is_a(e1type.rets, node.expected)
                end
-               local e1args = e1type.args.tuple
+               -- Resolve expansions as a list. A pack bound by the expected
+               -- result can supply several argument types, or none at all.
+               local params = e1type.args
+               if params.has_pack then params = self:infer_at(node, params) end
+               local e1args = params.tuple
                local has_callback = false
                for _, argument in ipairs(node.e2) do
                   if callback_literal(argument) then has_callback = true end
@@ -2315,6 +2361,7 @@ visit_node.cbs = {
                if has_callback then
                   local expected_args = a_tuple(node.e2, {})
                   expected_args.is_va = e1type.args.is_va
+                  expected_args.has_pack = params.has_pack
                   for i, typ in ipairs(e1args) do
                      if i + argdelta > 0 then expected_args.tuple[i + argdelta] = typ end
                   end
@@ -2323,7 +2370,7 @@ visit_node.cbs = {
                local at = argdelta
                for _, typ in ipairs(e1args) do
                   at = at + 1
-                  if node.e2[at] then
+                  if node.e2[at] and not typ is PackExpansionType then
                      node.e2[at].expected = self:infer_at(node.e2[at], typ)
                   end
                end
@@ -2835,6 +2882,11 @@ visit_node.cbs = {
       end,
    },
    ["argument"] = {
+      before = function(self: Context, node: Node)
+         if self.has_type_packs and node.tk == "..." then
+            node.argtype = variadic_pattern(node.argtype)
+         end
+      end,
       after = function(self: Context, node: Node, children: {Type}): Type
          local t = children[1]
          if not t then
@@ -2857,7 +2909,13 @@ visit_node.cbs = {
                self:add_var(node, node.name.tk, pack_table, "const").is_func_arg = true
                is_named_vararg = true
             end
-            t = a_vararg(node, { t })
+            if t is PackExpansionType then
+               local pack = a_tuple(node, { t })
+               pack.has_pack = true
+               t = pack
+            else
+               t = a_vararg(node, { t })
+            end
          elseif node.opt and self.feat_strict_nil then
             t = add_optional_nil(self, node, t)
          end
@@ -3002,6 +3060,7 @@ visit_node.cbs["expression_list"] = {
       if not expected or not expected is TupleType then return end
       local expected_args = expected as TupleType
       local function formal(i: integer): Type
+         if expected_args.has_pack and i == #expected_args.tuple then return nil end
          return expected_args.tuple[i] or (expected_args.is_va and expected_args.tuple[#expected_args.tuple])
       end
       for i = 1, #node do
@@ -3017,6 +3076,17 @@ visit_node.cbs["expression_list"] = {
                if typ then self:is_a(untuple(actual), typ) end
             end
          end
+      end
+      if expected_args.has_pack and callback_literal(node[index]) then
+         -- The callback itself is still untyped. Only the tail is
+         -- used for inference, so fill any gaps with the fixed formals.
+         local values: {Type} = {}
+         for i = 1, #node do
+            if not children[i] and i >= #expected_args.tuple then return end
+            values[i] = children[i] or expected_args.tuple[i]
+         end
+         local actual = flat_tuple(node, values as {FirstClassType | TupleType})
+         relations.infer_tail(self, expected_args.tuple, actual.tuple)
       end
       local typ = formal(index)
       if typ then node[index].expected = self:infer_at(node[index], typ) end
@@ -3098,12 +3168,7 @@ end
 local function visit_variadic_type(tuple: TupleType)
    if not tuple.is_va then return end
    local index = #tuple.tuple
-   local pattern = tuple.tuple[index]
-   if pattern and not simple_types[pattern.typename] then
-      tuple.tuple[index] = a_type(pattern, "pack_expansion", {
-         pattern = pattern, variadic = true,
-      } as PackExpansionType)
-   end
+   tuple.tuple[index] = variadic_pattern(tuple.tuple[index])
 end
 
 local function finish_variadic_type(tuple: TupleType)
@@ -3399,7 +3464,17 @@ visit_type.cbs["thread"] = default_type_visitor
 visit_type.cbs["emptytable"] = default_type_visitor
 visit_type.cbs["literal_table_item"] = default_type_visitor
 visit_type.cbs["unresolved_emptytable_value"] = default_type_visitor
-visit_type.cbs["tuple"] = default_type_visitor
+-- Function declarations traverse their return tuple directly, while
+-- function types visit the individual parameters and results above.
+visit_type.cbs["tuple"] = {
+   before = function(self: Context, typ: TupleType)
+      if self.has_type_packs then visit_variadic_type(typ) end
+   end,
+   after = function(_: Context, typ: TupleType): Type
+      finish_variadic_type(typ)
+      return typ
+   end,
+}
 visit_type.cbs["poly"] = default_type_visitor
 visit_type.cbs["any"] = default_type_visitor
 visit_type.cbs["unknown"] = default_type_visitor
