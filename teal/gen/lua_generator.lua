@@ -6,6 +6,7 @@ local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 th
 
 
 local targets = require("teal.gen.targets")
+local metamethods = require("teal.metamethods")
 
 
 local types = require("teal.types")
@@ -82,13 +83,56 @@ local spaced_op = {
 }
 
 
-local bit_compat_fns = {
-   ["&"] = "bit32.band",
-   ["|"] = "bit32.bor",
-   ["~"] = "bit32.bxor",
-   [">>"] = "bit32.rshift",
-   ["<<"] = "bit32.lshift",
+local bit_names = {
+   ["&"] = "band", ["|"] = "bor", ["~"] = "bxor",
+   [">>"] = "rshift", ["<<"] = "lshift", ["~>>"] = "arshift",
 }
+
+
+
+local bit_impl = {
+   bnot = "function(a) return -1 - signed(uint(a)) end",
+   band = "function(a, b) return signed(intersect(uint(a), uint(b))) end",
+   bor = "function(a, b) a, b = uint(a), uint(b); return signed(a + b - intersect(a, b)) end",
+   bxor = "function(a, b) a, b = uint(a), uint(b); return signed(a + b - 2 * intersect(a, b)) end",
+   lshift = "function(a, b) local n = uint(b) % 32; return signed((uint(a) % (2 ^ (32 - n))) * 2 ^ n) end",
+   rshift = "function(a, b) return signed(floor(uint(a) / 2 ^ (uint(b) % 32))) end",
+   arshift = "function(a, b) return floor(signed(uint(a)) / 2 ^ (uint(b) % 32)) end",
+}
+
+local function bit_factory(used)
+   local parts = { "(function() local floor = math.floor; " }
+
+
+   table.insert(parts, [[local function uint(x)
+      local v = x + 6755399441055744.0;
+      if v >= 4503599627370496 and v < 9007199254740992 then return v % 4294967296 end;
+      if v < 0 then v = -v end;
+      if v == 0 or v ~= v or v == math.huge then return 0 end;
+      while v >= 9007199254740992 do v = v * 0.5 end;
+      while v < 4503599627370496 do v = v * 2 end;
+      return v % 4294967296 end; ]])
+   table.insert(parts, "local function signed(x) if x >= 2147483648 then return x - 4294967296 end; return x end; ")
+   if used.band or used.bor or used.bxor then
+      table.insert(parts, [[local intersect = bit32 and bit32.band or function(a, b)
+         local value, place = 0, 1;
+         while a > 0 and b > 0 do
+            local x, y = a % 2, b % 2; value = value + place * x * y;
+            a, b, place = (a - x) / 2, (b - y) / 2, place * 2 end;
+         return value end; ]])
+   end
+   table.insert(parts, "return {")
+   for _, name in ipairs({ "bnot", "band", "bor", "bxor", "lshift", "rshift", "arshift" }) do
+      if used[name] then
+         table.insert(parts, name .. " = bit and bit." .. name .. " or " .. bit_impl[name] .. ", ")
+      end
+   end
+   if used.meta then
+      table.insert(parts, "meta = function(m, side, a, b) local v = a; if side == 2 then v = b end; return (getmetatable(v)[m](a, b)) end, ")
+   end
+   table.insert(parts, "} end)()")
+   return (table.concat(parts):gsub("\n *", " "))
+end
 
 lua_generator.default_opts = {
    preserve_indent = true,
@@ -252,16 +296,114 @@ function lua_generator.generate(ast, gen_target, opts)
       end,
    }
 
+   local gen_error
+   local function emit_number(_, node)
+      local literal, err = targets.number_literal(node.tk, gen_target)
+      if err and not gen_error then
+         gen_error = ("%s:%d:%d: %s"):format(node.f or "<input>", node.y, node.x, err)
+      end
+      return { y = node.y, h = 0, literal or "nil" }
+   end
+
    local function starts_with_longstring(n)
       while n.e1 do n = n.e1 end
       return n.is_longstring
    end
 
    local tmp_id = 0
-   local function next_tmp(prefix)
-      tmp_id = tmp_id + 1
-      return prefix .. tostring(tmp_id)
+   local reserved
+   local frame_locals = {}
+   local function collect_bindings()
+      if reserved then return end
+      reserved = {}
+
+
+
+
+
+
+
+      local scope = { names = {} }
+      local stack = {}
+      local parameters = {}
+      local function_bodies = {}
+      local function enter(inherit)
+         table.insert(stack, scope)
+         scope = { names = {}, parent = inherit and scope or nil }
+      end
+      local function leave()
+         scope = table.remove(stack)
+         return nil
+      end
+      local function reserve(_, n)
+         if n.tk then reserved[n.tk] = true end
+         if n.label then reserved[n.label] = true end
+         if n.name then reserved[n.name.tk] = true end
+      end
+      local function func(_, n)
+         if n.kind == "local_function" then scope.names[n.name.tk] = true end
+         parameters[n.body] = n.args
+         function_bodies[n.body] = true
+      end
+      local names = {
+         skip_typeof_operands = true,
+         cbs = {
+            variable = { before = function(_, n)
+               reserve(nil, n)
+               local enclosing = scope
+               while enclosing do
+                  if enclosing.names[n.tk] then frame_locals[n] = n.tk; break end
+                  enclosing = enclosing.parent
+               end
+            end, },
+            identifier = { before = reserve }, argument = { before = reserve },
+            label = { before = reserve }, ["goto"] = { before = reserve },
+            ["function"] = { before = func }, local_function = { before = func },
+            global_function = { before = func }, record_function = { before = func },
+            forin = { before = function(_, n) parameters[n.body] = n.vars end },
+            fornum = { before = function(_, n) parameters[n.body] = { n.var } end },
+            ["repeat"] = { before = function() enter(true) end, after = leave },
+            statements = {
+               before = function(_, n)
+                  if not n.is_repeat then enter(not function_bodies[n]) end
+                  if parameters[n] then
+                     for _, v in ipairs(parameters[n]) do scope.names[v.name and v.name.tk or v.tk] = true end
+                  end
+               end,
+               after = function(_, n)
+                  if not n.is_repeat then leave() end
+               end,
+            },
+            local_declaration = { after = function(_, n)
+               for _, v in ipairs(n.vars) do scope.names[v.tk] = true end
+            end, },
+            local_type = { after = function(_, n)
+               if not n.var.elide_type then scope.names[n.var.tk] = true end
+            end, },
+         },
+      }
+      traversal.traverse_nodes(nil, ast, names, {})
    end
+
+   local function frame_local(n)
+      if not n then return nil end
+      while n.kind == "paren" or (n.op and n.op.op == "as") do n = n.e1 end
+      if n.kind == "variable" then
+         collect_bindings()
+         return frame_locals[n]
+      end
+   end
+
+   local function next_tmp(prefix)
+      collect_bindings()
+      local name
+      repeat
+         tmp_id = tmp_id + 1
+         name = prefix .. tostring(tmp_id)
+      until not reserved[name]
+      return name
+   end
+
 
 
 
@@ -303,19 +445,20 @@ function lua_generator.generate(ast, gen_target, opts)
    local opt_chains = {}
    local lhs_parts_map = {}
    local loop_stack = {}
-   local loop_ctx_by_node = {}
-   local repeat_hoist_skip = {}
+   local loop_bodies = {}
+   local chain_continues = {}
 
    local function contains_varargs(n)
       if not n then return false end
       local k = n.kind
       if k == "..." then return true end
-      if k == "function" or k == "local_function" or k == "global_function" or k == "record_function" then
+      if k == "function" or k == "local_function" or k == "global_function" or k == "record_function" or k == "typeof_expression" then
          return false
       end
       if contains_varargs(n.e1) or contains_varargs(n.e2) or contains_varargs(n.e3) or contains_varargs(n.exp) then
          return true
       end
+      if contains_varargs(n.key) or contains_varargs(n.value) then return true end
       if n.vars and contains_varargs(n.vars) then return true end
       if n.exps and contains_varargs(n.exps) then return true end
       for i = 1, #n do
@@ -324,55 +467,77 @@ function lua_generator.generate(ast, gen_target, opts)
       return false
    end
 
-   local function scan_loop_body(n)
-      if not n then return false, false end
-      local has_c, has_b = false, false
-      local function walk(cur)
-         if not cur then return end
-         local ck = cur.kind
-         if ck == "continue" then
-            has_c = true
-            return
-         elseif ck == "break" then
-            has_b = true
-            return
-         elseif ck == "while" or ck == "fornum" or ck == "forin" or ck == "repeat" or
-            ck == "function" or ck == "local_function" or ck == "global_function" or ck == "record_function" then
-            return
+
+
+
+
+
+
+
+   local vararg_scopes = { {} }
+   local vararg_helper
+   local vararg_factory = "(function() local unpack, select = unpack or table.unpack, select; return function(...) local t, n = {...}, select('#', ...); return function() return unpack(t, 1, n) end end end)()"
+
+   local function forward_varargs(has_va)
+      if has_va and gen_target == "5.1" then
+         collect_bindings()
+         if reserved.arg then
+            local scope = vararg_scopes[#vararg_scopes]
+            scope.getter = scope.getter or next_tmp("_tl_args")
+            vararg_helper = vararg_helper or next_tmp("_tl_varargs")
+            return false
          end
-         if cur.body then walk(cur.body) end
-         if cur.if_blocks then
-            for _, ib in ipairs(cur.if_blocks) do walk(ib) end
-         end
-         for i = 1, #cur do walk(cur[i]) end
       end
-      walk(n)
-      return has_c, has_b
+      return has_va
    end
 
-   local function emit_arshift_call(y, lhs_out, rhs_out)
+   local function finish_varargs(scope)
+      if scope.getter then
+         for _, use in ipairs(scope.uses) do use[1] = scope.getter .. "()" end
+      end
+   end
+
+   local bitlib
+   local used_bits = {}
+   local function emit_bit(y, op, lhs, rhs, meta, lhs_node, rhs_node)
+      bitlib = bitlib or next_tmp("_tl_bit")
+      local name = rhs and bit_names[op] or "bnot"
       local out = { y = y, h = 0 }
-      table.insert(out, "(function(_tl_a, _tl_b) _tl_a = math.floor(_tl_a) % 4294967296; if _tl_a >= 2147483648 then _tl_a = _tl_a - 4294967296 end; return math.floor(_tl_a / (2 ^ (math.floor(_tl_b) % 32))) end)(")
-      add_child(out, lhs_out)
-      table.insert(out, ", ")
-      add_child(out, rhs_out)
+      local deferred
+      if rhs_node and frame_local(lhs_node) and rhs_node.kind ~= "integer" and rhs_node.kind ~= "number" and not frame_local(rhs_node) then
+
+
+         local right = next_tmp("_tl_rhs")
+         deferred = rhs
+         rhs = { y = y, h = 0, right }
+         table.insert(out, "(function(" .. right .. ") return ")
+      end
+      if meta then
+         used_bits.meta = true
+         local metamethod = rhs and metamethods.binop_to_metamethod[op] or metamethods.unop_to_metamethod[op]
+         table.insert(out, bitlib .. ".meta(" .. string.format("%q", metamethod) .. ", " .. tostring(meta) .. ", ")
+      else
+         used_bits[name] = true
+         table.insert(out, bitlib .. "." .. name .. "(")
+      end
+      add_child(out, lhs)
+      if rhs then
+         table.insert(out, ", (")
+         add_child(out, rhs)
+         table.insert(out, ")")
+      end
       table.insert(out, ")")
+      if deferred then
+         table.insert(out, " end)(")
+         add_child(out, deferred)
+         table.insert(out, ")")
+      end
       return out
    end
 
-   local function emit_binop_out(y, op_str, lhs_out, rhs_out)
-      if op_str == "~>>" then
-         return emit_arshift_call(y, lhs_out, rhs_out)
-      end
-      local bf = gen_target == "5.1" and bit_compat_fns[op_str] or nil
-      if bf then
-         local out = { y = y, h = 0 }
-         table.insert(out, bf .. "(")
-         add_child(out, lhs_out)
-         table.insert(out, ", ")
-         add_child(out, rhs_out)
-         table.insert(out, ")")
-         return out
+   local function emit_binop_out(y, op_str, lhs_out, rhs_out, meta, lhs, rhs)
+      if op_str == "~>>" or (gen_target == "5.1" and bit_names[op_str]) then
+         return emit_bit(y, op_str, lhs_out, rhs_out, meta, lhs, rhs)
       end
       local out = { y = y, h = 0 }
       table.insert(out, "((")
@@ -383,138 +548,102 @@ function lua_generator.generate(ast, gen_target, opts)
       return out
    end
 
-   local function materialize_chain(ch)
-      local out = { y = ch.y, h = 0 }
-      if ch.has_va then
-         table.insert(out, "(function(...) ")
-      else
-         table.insert(out, "(function() ")
-      end
-      local cur = next_tmp("_tl_o")
-      table.insert(out, "local " .. cur .. " = ")
-      add_child(out, ch.base)
+   local function local_value(out, expr, name)
+      local tmp = next_tmp(name)
+      table.insert(out, "local " .. tmp .. " = ")
+      add_child(out, expr)
       table.insert(out, "; ")
-      local nsteps = #ch.steps
-      for idx, st in ipairs(ch.steps) do
-         local is_last = idx == nsteps
+      return tmp
+   end
+
+   local function write_target(out, node, target, rhs)
+      local value = node.compound and emit_binop_out(node.y, node.compound, target, rhs, node.exps[1].op.meta_on_operand) or rhs
+      local tmp = local_value(out, value, "_tl_value")
+      add_child(out, target)
+      table.insert(out, " = " .. tmp)
+   end
+
+
+
+
+   local function emit_chain(ch, assignment, rhs)
+      local out = { y = ch.y, h = 0 }
+      local cur = next_tmp("_tl_o")
+      local has_va = not assignment and forward_varargs(ch.has_va)
+      if assignment then
+         table.insert(out, "repeat local " .. cur .. " = ")
+         add_child(out, ch.base)
+         table.insert(out, "; ")
+      else
+         table.insert(out, "(function(" .. cur .. (has_va and ", ...) " or ") "))
+      end
+      local function guard(name)
+         table.insert(out, "if " .. name .. " == nil then " .. (assignment and "break" or "return nil") .. " end; ")
+      end
+      local method
+      for i, st in ipairs(ch.steps) do
+         if st.safe then guard(cur) end
+         local receiver = i == 1 and frame_local(ch.base_node)
+         local expr = { y = ch.y, h = 0, cur }
          if st.kind == "method_call" then
-            if st.safe then
-               table.insert(out, "if " .. cur .. " == nil then return nil end; ")
-            end
-            local mvar = next_tmp("_tl_m")
-            table.insert(out, "local " .. mvar .. " = " .. cur .. ".")
-            add_child(out, st.name)
-            table.insert(out, "; ")
             if st.safe_call then
-               table.insert(out, "if " .. mvar .. " == nil then return nil end; ")
-            end
-            if is_last then
-               table.insert(out, "return " .. mvar .. "(" .. cur)
-               if #st.args > 0 then
-                  table.insert(out, ", ")
-                  add_child(out, st.args)
-               end
-               table.insert(out, ")")
+               local declaration = method and "" or "local "
+               method = method or next_tmp("_tl_m")
+               table.insert(out, declaration .. method .. " = " .. cur .. ".")
+               add_child(out, st.name)
+               table.insert(out, "; ")
+               guard(method)
+               expr[1] = method .. "(" .. cur
+               if #st.args > 0 then table.insert(expr, ", ") end
             else
-               local nxt = next_tmp("_tl_o")
-               table.insert(out, "local " .. nxt .. " = " .. mvar .. "(" .. cur)
-               if #st.args > 0 then
-                  table.insert(out, ", ")
-                  add_child(out, st.args)
-               end
-               table.insert(out, "); ")
-               cur = nxt
+               table.insert(expr, ":")
+               add_child(expr, st.name)
+               table.insert(expr, "(")
+            end
+            add_child(expr, st.args)
+            table.insert(expr, ")")
+         elseif st.kind == "call" then
+            table.insert(expr, "(")
+            add_child(expr, st.args)
+            table.insert(expr, ")")
+         elseif st.kind == "index" then
+            if receiver or (assignment and i == #ch.steps) then
+               local key = frame_local(st.key_node) or local_value(out, st.key, "_tl_k")
+               expr[1] = (receiver or cur) .. "[" .. key .. "]"
+            else
+               table.insert(expr, "[ ")
+               add_child(expr, st.key)
+               table.insert(expr, " ]")
             end
          else
-            if st.safe then
-               table.insert(out, "if " .. cur .. " == nil then return nil end; ")
-            end
-            local expr = { y = ch.y, h = 0 }
-            table.insert(expr, cur)
-            if st.kind == "field" then
-               table.insert(expr, ".")
-               add_child(expr, st.name)
-            elseif st.kind == "index" then
-               table.insert(expr, "[")
-               add_child(expr, st.key)
-               table.insert(expr, "]")
-            elseif st.kind == "call" then
-               table.insert(expr, "(")
-               add_child(expr, st.args)
-               table.insert(expr, ")")
-            end
-            if is_last then
-               table.insert(out, "return ")
-               add_child(out, expr)
-            else
-               local nxt = next_tmp("_tl_o")
-               table.insert(out, "local " .. nxt .. " = ")
-               add_child(out, expr)
-               table.insert(out, "; ")
-               cur = nxt
-            end
+            expr[1] = (receiver or cur) .. "."
+            add_child(expr, st.name)
+         end
+         if assignment and i == #ch.steps then
+            write_target(out, assignment, expr, rhs)
+         else
+            table.insert(out, cur .. " = ")
+            add_child(out, expr)
+            table.insert(out, "; ")
          end
       end
-      if ch.has_va then
-         table.insert(out, " end)(...)")
+      if assignment then
+         table.insert(out, " until true")
       else
-         table.insert(out, " end)()")
+         table.insert(out, "return " .. cur .. " end)(")
+         add_child(out, ch.base)
+         table.insert(out, has_va and ", ...)" or ")")
       end
       return out
    end
 
    local function loop_before(_, node)
-      if gen_target ~= "luajit" and node.body then
-         local hc, hb = scan_loop_body(node.body)
-         local ctx = {
-            has_continue = hc,
-            has_break = hb,
-            brk_var = (hc and hb) and next_tmp("_tl_brk") or nil,
-            is_repeat = node.kind == "repeat",
-            repeat_locals = nil,
-         }
-         if hc and node.kind == "repeat" then
-            for i = 1, #node.body do
-               local st = node.body[i]
-               if st.kind == "local_declaration" then
-                  if not ctx.repeat_locals then ctx.repeat_locals = {} end
-                  for _, v in ipairs(st.vars) do
-                     table.insert(ctx.repeat_locals, v.tk)
-                  end
-                  repeat_hoist_skip[st] = true
-               elseif st.kind == "local_function" then
-                  if not ctx.repeat_locals then ctx.repeat_locals = {} end
-                  table.insert(ctx.repeat_locals, st.name.tk)
-                  repeat_hoist_skip[st] = true
-               end
-            end
-         end
-         loop_ctx_by_node[node] = ctx
+      if gen_target ~= "luajit" then
+         local ctx = { has_continue = false, is_repeat = node.kind == "repeat" }
          table.insert(loop_stack, ctx)
+         loop_bodies[node.body] = ctx
       end
-      if increment_indent then
-         increment_indent(nil, node)
-      end
-   end
-
-   local function wrap_loop_body(_node, body_out, parent_ctx)
-      if not parent_ctx or not parent_ctx.has_continue then
-         return body_out
-      end
-      local out = { y = body_out.y, h = 0 }
-      if parent_ctx.repeat_locals and #parent_ctx.repeat_locals > 0 then
-         table.insert(out, "local " .. table.concat(parent_ctx.repeat_locals, ", ") .. "; ")
-      end
-      if parent_ctx.brk_var then
-         table.insert(out, "local " .. parent_ctx.brk_var .. " = false; ")
-      end
-      table.insert(out, "repeat ")
-      add_child(out, body_out)
-      table.insert(out, " until true")
-      if parent_ctx.brk_var then
-         table.insert(out, "; if " .. parent_ctx.brk_var .. " then break end")
-      end
-      return out
+      if increment_indent then increment_indent(nil, node) end
    end
 
    local function drop_initial_indentation(out)
@@ -559,33 +688,29 @@ function lua_generator.generate(ast, gen_target, opts)
       ["global"] = { 2, 4 },
    }
 
+   local function before_function(_, node)
+      if gen_target == "5.1" then table.insert(vararg_scopes, {}) end
+      if increment_indent then increment_indent(nil, node) end
+   end
+
    local function after_function(kind)
       local arguments_index, body_index = _tl_table_unpack(function_indexes[kind])
       return function(_, node, children)
          local out = { y = node.y, h = 0 }
 
          if kind == "local" then
-            if repeat_hoist_skip[node] then
-               add_child(out, children[1], "")
-               table.insert(out, " = function(")
-            else
-               table.insert(out, node.lj_const and gen_target == "luajit" and "const " or "local ")
-               table.insert(out, "function")
-            end
-         else
-            table.insert(out, "function")
+            table.insert(out, node.lj_const and gen_target == "luajit" and "const " or "local ")
          end
+         table.insert(out, "function")
 
          if kind == "record" then
             add_child(out, children[1], " ")
             table.insert(out, node.is_method and ":" or ".")
             add_child(out, children[2])
-         elseif kind ~= "anonymous" and not (kind == "local" and repeat_hoist_skip[node]) then
+         elseif kind ~= "anonymous" then
             add_child(out, children[1], " ")
          end
-         if not (kind == "local" and repeat_hoist_skip[node]) then
-            table.insert(out, "(")
-         end
+         table.insert(out, "(")
 
 
          local args = children[arguments_index]
@@ -602,6 +727,13 @@ function lua_generator.generate(ast, gen_target, opts)
 
          table.insert(out, ")")
 
+         if gen_target == "5.1" then
+            local scope = table.remove(vararg_scopes)
+            if scope.getter then
+               finish_varargs(scope)
+               table.insert(children[body_index], 1, "local " .. scope.getter .. " = " .. vararg_helper .. "(...); ")
+            end
+         end
          add_block(out, children[body_index], node)
          add_child(out, { y = node.yend, h = 0, [1] = "end" }, " ", indent)
          return out
@@ -624,10 +756,39 @@ function lua_generator.generate(ast, gen_target, opts)
             else
                out = { y = node.y, h = 0 }
             end
+            local ctx = loop_bodies[node]
+            local wrap_at
+            local break_flag
+            if ctx and ctx.has_continue and not ctx.label then
+               wrap_at = 1
+               if ctx.is_repeat then
+
+
+
+                  for i, st in ipairs(node) do
+                     if st.kind == "local_declaration" or st.kind == "local_function" or st.kind == "local_type" then
+                        wrap_at = i + 1
+                     end
+                  end
+               end
+               if ctx.breaks then
+                  break_flag = next_tmp("_tl_brk")
+                  table.insert(out, "local " .. break_flag .. "; ")
+                  for _, brk in ipairs(ctx.breaks) do
+                     brk[1] = "do " .. break_flag .. " = true; break end"
+                  end
+               end
+            end
             local space
             local previous_statement
             for i, child in ipairs(children) do
                local statement = node[i]
+               if i == wrap_at then table.insert(child, 1, "repeat ") end
+               if ctx and ctx.label and (statement.kind == "return" or statement.kind == "break") then
+
+                  table.insert(child, 1, "do ")
+                  table.insert(child, " end")
+               end
 
 
                if (statement.kind == "assignment" or first_output_character(child) == "(") and previous_statement and not previous_statement.semicolon and
@@ -645,26 +806,18 @@ function lua_generator.generate(ast, gen_target, opts)
                   previous_statement = statement
                end
             end
+            if wrap_at then
+               table.insert(out, " until true")
+               if break_flag then table.insert(out, "; if " .. break_flag .. " then break end") end
+            elseif ctx and ctx.label then
+               table.insert(out, " ::" .. ctx.label .. "::")
+            end
             return out
          end,
       },
       ["local_declaration"] = {
          after = function(_, node, children)
             local out = { y = node.y, h = 0 }
-            if repeat_hoist_skip[node] then
-               if not children[3] then
-                  return out
-               end
-               for i, var in ipairs(node.vars) do
-                  if i > 1 then
-                     add_string(out, ", ")
-                  end
-                  add_string(out, var.tk)
-               end
-               table.insert(out, " =")
-               add_child(out, children[3], " ")
-               return out
-            end
             table.insert(out, node.lj_const and gen_target == "luajit" and "const " or "local ")
             for i, var in ipairs(node.vars) do
                if i > 1 then
@@ -720,115 +873,30 @@ function lua_generator.generate(ast, gen_target, opts)
          after = function(_, node, children)
             local out = { y = node.y, h = 0 }
             local chain = gen_target ~= "luajit" and opt_chains[children[1]] or nil
-            if chain then
-               table.insert(out, "do local ")
-               local cur = next_tmp("_tl_o")
-               table.insert(out, cur .. " = ")
-               add_child(out, chain.base)
-               table.insert(out, "; ")
-               local open_ifs = 0
-               local nsteps = #chain.steps
-               for idx = 1, nsteps - 1 do
-                  local st = chain.steps[idx]
-                  if st.safe then
-                     table.insert(out, "if " .. cur .. " ~= nil then ")
-                     open_ifs = open_ifs + 1
-                  end
-                  local nxt = next_tmp("_tl_o")
-                  if st.kind == "method_call" then
-                     local mvar = next_tmp("_tl_m")
-                     table.insert(out, "local " .. mvar .. " = " .. cur .. ".")
-                     add_child(out, st.name)
-                     table.insert(out, "; ")
-                     if st.safe_call then
-                        table.insert(out, "if " .. mvar .. " ~= nil then ")
-                        open_ifs = open_ifs + 1
-                     end
-                     table.insert(out, "local " .. nxt .. " = " .. mvar .. "(" .. cur)
-                     if #st.args > 0 then
-                        table.insert(out, ", ")
-                        add_child(out, st.args)
-                     end
-                     table.insert(out, "); ")
-                  else
-                     table.insert(out, "local " .. nxt .. " = " .. cur)
-                     if st.kind == "field" then
-                        table.insert(out, ".")
-                        add_child(out, st.name)
-                     elseif st.kind == "index" then
-                        table.insert(out, "[")
-                        add_child(out, st.key)
-                        table.insert(out, "]")
-                     elseif st.kind == "call" then
-                        table.insert(out, "(")
-                        add_child(out, st.args)
-                        table.insert(out, ")")
-                     end
-                     table.insert(out, "; ")
-                  end
-                  cur = nxt
-               end
-               local last = chain.steps[nsteps]
-               if last.safe then
-                  table.insert(out, "if " .. cur .. " ~= nil then ")
-                  open_ifs = open_ifs + 1
-               end
-               local target_lhs = { y = node.y, h = 0 }
-               if last.kind == "field" then
-                  table.insert(target_lhs, cur .. ".")
-                  add_child(target_lhs, last.name)
-               else
-                  local kvar = next_tmp("_tl_k")
-                  table.insert(out, "local " .. kvar .. " = ")
-                  add_child(out, last.key)
-                  table.insert(out, "; ")
-                  table.insert(target_lhs, cur .. "[" .. kvar .. "]")
-               end
-               add_child(out, target_lhs)
-               table.insert(out, " = ")
-               if node.compound then
-                  add_child(out, emit_binop_out(node.y, node.compound, target_lhs, children[3]))
-               else
-                  add_child(out, children[3])
-               end
-               for _ = 1, open_ifs do
-                  table.insert(out, " end")
-               end
-               table.insert(out, " end")
-               return out
-            end
+            if chain then return emit_chain(chain, node, children[3]) end
 
             if gen_target ~= "luajit" and node.compound then
                local parts = lhs_parts_map[children[1]]
-               if parts and parts.kind == "field" then
-                  local tvar = next_tmp("_tl_t")
-                  table.insert(out, "do local " .. tvar .. " = ")
-                  add_child(out, parts.obj)
-                  local acc = { y = node.y, h = 0, tvar, "." }
-                  add_child(acc, parts.key)
-                  table.insert(out, "; " .. tvar .. ".")
-                  add_child(out, parts.key)
-                  table.insert(out, " = ")
-                  add_child(out, emit_binop_out(node.y, node.compound, acc, children[3]))
-                  table.insert(out, " end")
-                  return out
-               elseif parts and parts.kind == "index" then
-                  local tvar = next_tmp("_tl_t")
-                  local kvar = next_tmp("_tl_k")
-                  table.insert(out, "do local " .. tvar .. ", " .. kvar .. " = ")
-                  add_child(out, parts.obj)
-                  table.insert(out, ", ")
-                  add_child(out, parts.key)
-                  local acc = { y = node.y, h = 0, tvar, "[", kvar, "]" }
-                  table.insert(out, "; " .. tvar .. "[" .. kvar .. "] = ")
-                  add_child(out, emit_binop_out(node.y, node.compound, acc, children[3]))
+               if parts then
+                  local lhs = node.vars[1]
+                  table.insert(out, "do ")
+                  local obj = frame_local(lhs.e1) or local_value(out, parts.obj, "_tl_t")
+                  local target = { y = node.y, h = 0, obj }
+                  if parts.kind == "field" then
+                     table.insert(target, ".")
+                     add_child(target, parts.key)
+                  else
+                     local key = frame_local(lhs.e2) or local_value(out, parts.key, "_tl_k")
+                     table.insert(target, "[" .. key .. "]")
+                  end
+                  write_target(out, node, target, children[3])
                   table.insert(out, " end")
                   return out
                else
 
                   add_child(out, children[1])
                   table.insert(out, " = ")
-                  add_child(out, emit_binop_out(node.y, node.compound, children[1], children[3]))
+                  add_child(out, emit_binop_out(node.y, node.compound, children[1], children[3], node.exps[1].op.meta_on_operand, node.vars[1], node.exps[1].e2))
                   return out
                end
             end
@@ -843,14 +911,14 @@ function lua_generator.generate(ast, gen_target, opts)
          after = function(_, node, children)
             if gen_target ~= "luajit" then
                local out = { y = node.y, h = 0 }
-               local has_va = contains_varargs(node)
+               local has_va = forward_varargs(contains_varargs(node))
                table.insert(out, has_va and "(function(...) if " or "(function() if ")
                add_child(out, children[1])
-               table.insert(out, " then return ")
+               table.insert(out, " then return (")
                add_child(out, children[2])
-               table.insert(out, " else return ")
+               table.insert(out, ") else return (")
                add_child(out, children[3])
-               table.insert(out, has_va and " end end)(...)" or " end end)()")
+               table.insert(out, has_va and ") end end)(...)" or ") end end)()")
                return out
             end
             local out = { y = node.y, h = 0, "(" }
@@ -900,8 +968,8 @@ function lua_generator.generate(ast, gen_target, opts)
             table.insert(out, "while")
             add_child(out, children[1], " ")
             table.insert(out, " do")
-            local ctx = gen_target ~= "luajit" and table.remove(loop_stack) or nil
-            add_block(out, wrap_loop_body(node, children[2], ctx), node)
+            if gen_target ~= "luajit" then table.remove(loop_stack) end
+            add_block(out, children[2], node)
             add_child(out, { y = node.yend, h = 0, [1] = "end" }, " ", indent)
             return out
          end,
@@ -911,8 +979,8 @@ function lua_generator.generate(ast, gen_target, opts)
          after = function(_, node, children)
             local out = { y = node.y, h = 0 }
             table.insert(out, "repeat")
-            local ctx = gen_target ~= "luajit" and table.remove(loop_stack) or nil
-            add_block(out, wrap_loop_body(node, children[1], ctx), node)
+            if gen_target ~= "luajit" then table.remove(loop_stack) end
+            add_block(out, children[1], node)
             add_child(out, { y = node.yend, h = 0, [1] = "until " }, " ", indent)
             add_child(out, children[2])
             return out
@@ -937,8 +1005,8 @@ function lua_generator.generate(ast, gen_target, opts)
             table.insert(out, " in")
             add_child(out, children[2], " ")
             table.insert(out, " do")
-            local ctx = gen_target ~= "luajit" and table.remove(loop_stack) or nil
-            add_block(out, wrap_loop_body(node, children[3], ctx), node)
+            if gen_target ~= "luajit" then table.remove(loop_stack) end
+            add_block(out, children[3], node)
             add_child(out, { y = node.yend, h = 0, [1] = "end" }, " ", indent)
             return out
          end,
@@ -958,8 +1026,8 @@ function lua_generator.generate(ast, gen_target, opts)
                add_child(out, children[4], " ")
             end
             table.insert(out, " do")
-            local ctx = gen_target ~= "luajit" and table.remove(loop_stack) or nil
-            add_block(out, wrap_loop_body(node, children[5], ctx), node)
+            if gen_target ~= "luajit" then table.remove(loop_stack) end
+            add_block(out, children[5], node)
             add_child(out, { y = node.yend, h = 0, [1] = "end" }, " ", indent)
             return out
          end,
@@ -976,12 +1044,11 @@ function lua_generator.generate(ast, gen_target, opts)
       },
       ["break"] = {
          after = function(_, node, _children)
-            local out = { y = node.y, h = 0 }
-            local ctx = gen_target ~= "luajit" and loop_stack[#loop_stack] or nil
-            if ctx and ctx.brk_var then
-               table.insert(out, "do " .. ctx.brk_var .. " = true; break end")
-            else
-               table.insert(out, "break")
+            local out = { y = node.y, h = 0, "break" }
+            local ctx = loop_stack[#loop_stack]
+            if ctx and gen_target == "5.1" then
+               ctx.breaks = ctx.breaks or {}
+               table.insert(ctx.breaks, out)
             end
             return out
          end,
@@ -1064,19 +1131,19 @@ function lua_generator.generate(ast, gen_target, opts)
          end,
       },
       ["local_function"] = {
-         before = increment_indent,
+         before = before_function,
          after = after_function("local"),
       },
       ["global_function"] = {
-         before = increment_indent,
+         before = before_function,
          after = after_function("global"),
       },
       ["record_function"] = {
-         before = increment_indent,
+         before = before_function,
          after = after_function("record"),
       },
       ["function"] = {
-         before = increment_indent,
+         before = before_function,
          after = after_function("anonymous"),
       },
       ["paren"] = {
@@ -1100,6 +1167,11 @@ function lua_generator.generate(ast, gen_target, opts)
          end,
       },
       ["op"] = {
+         before = function(_, node)
+            if gen_target ~= "luajit" and node.optional_chain and node.e1.optional_chain then
+               chain_continues[node.e1] = true
+            end
+         end,
          after = function(_, node, children)
             local out = { y = node.y, h = 0 }
             if node.compound_value then
@@ -1107,23 +1179,17 @@ function lua_generator.generate(ast, gen_target, opts)
             end
             if gen_target ~= "luajit" then
                if node.op.op == "??" then
-                  local has_va = contains_varargs(node.e2)
-                  if has_va then
-                     table.insert(out, "(function(...) local _tl_v = ")
-                     add_child(out, children[1])
-                     table.insert(out, "; if _tl_v ~= nil then return _tl_v end; return ")
-                     add_child(out, children[3])
-                     table.insert(out, " end)(...)")
-                  else
-                     table.insert(out, "(function(_tl_v) if _tl_v ~= nil then return _tl_v end; return ")
-                     add_child(out, children[3])
-                     table.insert(out, " end)(")
-                     add_child(out, children[1])
-                     table.insert(out, ")")
-                  end
+                  local has_va = forward_varargs(contains_varargs(node.e2))
+                  local value = next_tmp("_tl_v")
+                  table.insert(out, "(function(" .. value .. (has_va and ", ...) " or ") "))
+                  table.insert(out, "if " .. value .. " ~= nil then return " .. value .. " end; return (")
+                  add_child(out, children[3])
+                  table.insert(out, ") end)(")
+                  add_child(out, children[1])
+                  table.insert(out, has_va and ", ...)" or ")")
                   return out
-               elseif node.op.op == "~>>" then
-                  return emit_arshift_call(node.y, children[1], children[3])
+               elseif node.op.op == "~>>" or (gen_target == "5.1" and bit_names[node.op.op]) then
+                  return emit_bit(node.y, node.op.op, children[1], children[3], node.op.meta_on_operand, node.e1, node.e2)
                elseif node.optional_chain then
                   if node.op.op == ":" then
                      local mr = { recv = children[1], name = children[3], safe = node.safe_navigation == true }
@@ -1133,14 +1199,9 @@ function lua_generator.generate(ast, gen_target, opts)
                   local mr = node.op.op == "@funcall" and method_recvs[children[1]] or nil
                   local prev_base = mr and mr.recv or children[1]
                   local prev_chain = opt_chains[prev_base]
-                  local steps = {}
+                  local steps = prev_chain and prev_chain.steps or {}
                   local base_out = prev_chain and prev_chain.base or prev_base
                   local has_va = (prev_chain and prev_chain.has_va) or contains_varargs(node.e2)
-                  if prev_chain then
-                     for _, st in ipairs(prev_chain.steps) do
-                        table.insert(steps, st)
-                     end
-                  end
                   if mr then
                      table.insert(steps, {
                         kind = "method_call",
@@ -1160,6 +1221,7 @@ function lua_generator.generate(ast, gen_target, opts)
                         kind = "index",
                         safe = node.safe_navigation == true,
                         key = children[3],
+                        key_node = node.e2,
                      })
                   else
 
@@ -1169,8 +1231,9 @@ function lua_generator.generate(ast, gen_target, opts)
                         name = children[3],
                      })
                   end
-                  local chain = { base = base_out, steps = steps, has_va = has_va, y = node.y }
-                  local mat = materialize_chain(chain)
+                  local base_node = prev_chain and prev_chain.base_node or (mr and node.e1.e1 or node.e1)
+                  local chain = { base = base_out, base_node = base_node, steps = steps, has_va = has_va, y = node.y }
+                  local mat = (chain_continues[node] or node.is_lvalue) and out or emit_chain(chain)
                   opt_chains[mat] = chain
                   return mat
                end
@@ -1349,6 +1412,14 @@ function lua_generator.generate(ast, gen_target, opts)
       ["continue"] = {
          after = function(_, node, _children)
             if gen_target ~= "luajit" then
+               local ctx = loop_stack[#loop_stack]
+               if ctx then
+                  ctx.has_continue = true
+                  if gen_target ~= "5.1" then
+                     ctx.label = ctx.label or next_tmp("_tl_continue")
+                     return { y = node.y, h = 0, "goto " .. ctx.label }
+                  end
+               end
                return { y = node.y, h = 0, "do break end" }
             end
             return { y = node.y, h = 0, node.tk }
@@ -1356,33 +1427,21 @@ function lua_generator.generate(ast, gen_target, opts)
       },
       ["variable"] = emit_exactly_visitor_cbs,
       ["identifier"] = emit_exactly_visitor_cbs,
-      ["number"] = {
-         after = function(_, node)
-            local text = node.tk:gsub("_", "")
-            if gen_target ~= "luajit" then
-               text = text:gsub("[uU]?[lL][lL]$", ""):gsub("[iI]$", "")
-               if text:match("^0[bB][01]+$") then
-                  text = string.format("%.17g", tonumber(text:sub(3), 2))
-               end
-            end
-            return { y = node.y, h = 0, text }
-         end,
-      },
-      ["integer"] = {
-         after = function(_, node)
-            local text = node.tk:gsub("_", "")
-            if gen_target ~= "luajit" then
-               text = text:gsub("[uU]?[lL][lL]$", ""):gsub("[iI]$", "")
-               if text:match("^0[bB][01]+$") then
-                  text = string.format("%.17g", tonumber(text:sub(3), 2))
-               end
-            end
-            return { y = node.y, h = 0, text }
-         end,
-      },
+      ["number"] = { after = emit_number },
+      ["integer"] = { after = emit_number },
       ["nil"] = emit_exactly_visitor_cbs,
       ["boolean"] = emit_exactly_visitor_cbs,
-      ["..."] = emit_exactly_visitor_cbs,
+      ["..."] = {
+         after = function(_, node)
+            local out = { y = node.y, h = 0, "..." }
+            if gen_target == "5.1" then
+               local scope = vararg_scopes[#vararg_scopes]
+               scope.uses = scope.uses or {}
+               table.insert(scope.uses, out)
+            end
+            return out
+         end,
+      },
       ["argument"] = {
          after = function(_, node, _children)
             local out = { y = node.y, h = 0 }
@@ -1447,6 +1506,8 @@ function lua_generator.generate(ast, gen_target, opts)
 
    local out = traversal.traverse_nodes(nil, ast, visit_node, visit_type)
 
+   if gen_error then return nil, gen_error end
+
    local code
    if opts.preserve_newlines then
       code = { y = 1, h = 0 }
@@ -1454,10 +1515,20 @@ function lua_generator.generate(ast, gen_target, opts)
    else
       code = out
    end
+   local root = vararg_scopes[1]
+   local forward = ast.kind ~= "statements" and (bitlib ~= nil or typeof_outputs ~= nil or vararg_helper ~= nil) and
+   forward_varargs(contains_varargs(ast))
+   finish_varargs(root)
+
    local parts = {}
    append_output(code, parts)
+   local body = table.concat(parts)
+   local names, factories = {}, {}
+   local function bind_helper(name, factory)
+      table.insert(names, name)
+      table.insert(factories, factory)
+   end
    if typeof_outputs then
-      local body = table.concat(parts)
       local name = "__tl_typeof"
       local suffix = 0
       while body:find(name, 1, true) do
@@ -1470,26 +1541,32 @@ function lua_generator.generate(ast, gen_target, opts)
       parts = {}
       append_output(code, parts)
       body = table.concat(parts)
-      local factory = require("teal.reflection").factory
+      bind_helper(name, require("teal.reflection").factory)
+   end
+   if bitlib then bind_helper(bitlib, bit_factory(used_bits)) end
+   if vararg_helper then bind_helper(vararg_helper, vararg_factory) end
+   if root.getter then
+      local factory = ast.kind == "statements" and vararg_helper or vararg_factory
+      bind_helper(root.getter, factory .. "(...)")
+   end
+   if #names > 0 then
       if ast.kind ~= "statements" then
-         if contains_varargs(ast) then
-            body = "(function(" .. name .. ", ...) return " .. body .. " end)(" .. factory .. ", ...)"
-         else
-            body = "(function(" .. name .. ") return " .. body .. " end)(" .. factory .. ")"
-         end
+         if forward then bind_helper("...", "...") end
+         body = "(function(" .. table.concat(names, ", ") .. ") return " .. body .. " end)(" .. table.concat(factories, ", ") .. ")"
       else
-         local init = "local " .. name .. " = " .. factory .. "; "
+         local init = {}
+         for i, name in ipairs(names) do init[i] = "local " .. name .. " = " .. factories[i] .. "; " end
+         local prefix = table.concat(init)
          if opts.preserve_hashbang and ast.hashbang then
             local start = #ast.hashbang + 1
             if body:sub(start, start) == "\n" then start = start + 1 end
-            body = ast.hashbang .. "\n" .. init .. body:sub(start)
+            body = ast.hashbang .. "\n" .. prefix .. body:sub(start)
          else
-            body = init .. body
+            body = prefix .. body
          end
       end
-      return (body:gsub(" *\n", "\n"))
    end
-   return (table.concat(parts):gsub(" *\n", "\n"))
+   return (body:gsub(" *\n", "\n"))
 end
 
 return lua_generator

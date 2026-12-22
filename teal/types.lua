@@ -1,4 +1,4 @@
-local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 then local p, m = pcall(require, 'compat53.module'); if p then _tl_compat = m end end; local assert = _tl_compat and _tl_compat.assert or assert; local ipairs = _tl_compat and _tl_compat.ipairs or ipairs; local pairs = _tl_compat and _tl_compat.pairs or pairs; local string = _tl_compat and _tl_compat.string or string; local table = _tl_compat and _tl_compat.table or table
+local _tl_compat; if (tonumber((_VERSION or ''):match('[%d.]*$')) or 0) < 5.3 then local p, m = pcall(require, 'compat53.module'); if p then _tl_compat = m end end; local assert = _tl_compat and _tl_compat.assert or assert; local ipairs = _tl_compat and _tl_compat.ipairs or ipairs; local math = _tl_compat and _tl_compat.math or math; local pairs = _tl_compat and _tl_compat.pairs or pairs; local string = _tl_compat and _tl_compat.string or string; local table = _tl_compat and _tl_compat.table or table
 local tldebug = require("teal.debug")
 tldebug.stop_tracing(true, true)
 local TL_DEBUG = tldebug.TL_DEBUG
@@ -14,6 +14,10 @@ local TL_DEBUG = tldebug.TL_DEBUG
 
 
 local types = { GenericType = {}, StringType = {}, IntegerType = {}, NumberType = {}, BooleanType = {}, BooleanContextType = {}, TypeDeclType = {}, LiteralTableItemType = {}, NominalType = {}, TypeofType = {}, SelfType = {}, ArrayType = {}, RecordType = {}, InterfaceType = {}, InvalidType = {}, UnknownType = {}, TupleType = {}, UnresolvedTypeArgType = {}, UnresolvableTypeArgType = {}, TypeVarType = {}, PackExpansionType = {}, MapType = {}, NilType = {}, EmptyTableType = {}, UnresolvedEmptyTableValueType = {}, FunctionType = {}, UnionType = {}, TupleTableType = {}, PolyType = {}, EnumType = {} }
+
+
+
+
 
 
 
@@ -1085,6 +1089,7 @@ types.map = function(self, ty, fns)
          mapped.is_record_function = t.is_record_function
          mapped.args, same = resolve(t.args, same)
          mapped.rets, same = resolve(t.rets, same)
+         if t.yields then mapped.yields, same = resolve(t.yields, same) end
          if t.args.has_pack then
             local fixed = fixed_arguments(mapped.args)
             if fixed > fixed_arguments(t.args) then
@@ -1357,6 +1362,19 @@ function types.drop_constant_value(t)
    return t
 end
 
+
+function types.merge_results(w, previous, got, implicit_nil)
+   if not previous then return types.drop_constant_values(got, false) end
+   local result = a_type(w, "tuple", { tuple = {}, is_va = previous.is_va or got.is_va })
+   local na, nb = #previous.tuple, #got.tuple
+   for i = 1, math.max(na, nb) do
+      local a = previous.tuple[i] or (previous.is_va and previous.tuple[na]) or a_type(w, "nil", {})
+      local b = got.tuple[i] or (got.is_va and got.tuple[nb]) or a_type(w, "nil", {})
+      result.tuple[i] = types.unite(w, { a, b }, true, implicit_nil)
+   end
+   return result
+end
+
 function types.drop_constant_values(t, keep_typedecls)
    if no_nested_types[t.typename] or (t.typename == "nominal" and not t.typevals) then
       return types.drop_constant_value(t)
@@ -1422,7 +1440,8 @@ function types.drop_constant_values(t, keep_typedecls)
       elseif typ.typename == "pack_expansion" then
          return has_constant(typ.pattern, seen, in_typedecl)
       elseif typ.typename == "function" then
-         return has_constant(typ.args, seen, in_typedecl) or has_constant(typ.rets, seen, in_typedecl)
+         return has_constant(typ.args, seen, in_typedecl) or has_constant(typ.rets, seen, in_typedecl) or
+         (typ.yields and has_constant(typ.yields, seen, in_typedecl))
       elseif typ.fields then
          local record_in_typedecl = in_typedecl or (keep_typedecls and typ.declname ~= nil)
          if typ.elements and has_constant(typ.elements, seen, record_in_typedecl) then
@@ -1590,6 +1609,7 @@ function types.drop_constant_values(t, keep_typedecls)
          copy.is_record_function = typ.is_record_function
          copy.args = drop(typ.args, in_typedecl)
          copy.rets = drop(typ.rets, in_typedecl)
+         if typ.yields then copy.yields = drop(typ.yields, in_typedecl) end
          copy.special_function_handler = typ.special_function_handler
       elseif typ.fields then
          assert(copy.typename == "record" or copy.typename == "interface")

@@ -42,6 +42,26 @@ describe("coroutine", function()
          local f: function = coroutine.wrap(function() end)
       ]]))
 
+      it("infers yields of anonymous and named bodies independently of their return types", util.check([[
+         --#pragma strict_nil on
+         local function emit<T>(n: T) coroutine.yield(n, "word") end
+         local function body()
+            local function nested() coroutine.yield(false) end
+            emit(2)
+         end
+         local f = coroutine.wrap(body)
+         local n, s: integer | nil, string | nil = f()
+         local g = coroutine.wrap(function(): string coroutine.yield(1); return "done" end)
+         local v: integer | string = g()
+         print(n, s, v)
+      ]]))
+
+      it("includes completion in the result of a yield-only wrapper", util.check_type_error([[
+         --#pragma strict_nil on
+         local next_number = coroutine.wrap(function() coroutine.yield(2) end)
+         local required: integer = next_number()
+      ]], {{ y = 3, msg = "expected integer" }}))
+
    end)
 
    describe("yield", function()

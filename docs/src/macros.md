@@ -109,6 +109,14 @@ as in `local macro double! = m.double!`.
 Use a parenthesized name to [import a custom operator](custom_operators.md#scope-and-macros).
 The alias keeps the operator's fixity and precedence.
 
+````lua
+local macro f! = require("auxlib.format").f!
+local macro (|>)! = require("auxlib.operators").(|>)!
+
+local root = 8 |> math.sqrt
+print(f!"Square root {root:.2f}")
+````
+
 ## Invoking a macro
 
 A macro call uses the `!` postfix operator and accepts the same argument forms

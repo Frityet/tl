@@ -24,6 +24,18 @@ describe('LuaJIT extension target in the CLI', function()
       assert.matches(' ? ', code, 1, true)
    end)
 
+   it('reports imaginary literals for a standard target before writing output', function()
+      local source = util.write_tmp_file(finally, 'return 2i')
+      local output = util.write_tmp_file(finally, 'existing output')
+      for _, mode in ipairs({'--check', '--no-check'}) do
+         local process = io.popen(util.tl_cmd('gen', mode, '--gen-target=5.1', source, '-o', output) .. ' 2>&1', 'r')
+         local report = process:read('*a')
+         util.assert_popen_close(1, process:close())
+         assert.matches('imaginary literals require the luajit target', report, 1, true)
+         assert.equals('existing output', util.read_file(output))
+      end
+   end)
+
    it('accepts the target from tlconfig.lua', function()
       local directory = util.write_tmp_dir(finally, {
          ['tlconfig.lua'] = 'return {gen_target="luajit"}',

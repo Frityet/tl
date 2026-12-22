@@ -13,7 +13,8 @@ end
 
 describe('auxlib strict nil contracts', function()
    for _, name in ipairs({'async/init', 'async/luv', 'database/init', 'database/sqlite',
-      'argparse', 'ffi', 'struct', 'tables', 'format'}) do
+      'argparse', 'ffi', 'struct', 'operators', 'iterator/init', 'iterator/core', 'iterator/sources',
+      'iterator/transforms', 'iterator/terminals', 'iterator/operators', 'format'}) do
       it('type-checks ' .. name .. ' with strict nil enabled', function()
          local root = assert(util.tl_executable:match('^(.*)[/\\]tl$'))
          local path = root .. '/extras/auxlib/' .. name .. '.tl'
@@ -32,9 +33,9 @@ describe('auxlib strict nil contracts', function()
    end
 
    it('requires a nil check before using a possibly missing table value', function()
-      local prefix = [[local tables = require('auxlib.tables')
+      local prefix = [[local iterator = require('auxlib.iterator')
 local values: {integer} = {1, 2}
-local found = tables.find(values, |value, _| -> value > 3)
+local found = iterator.array(values):find(value -> value > 3)
 ]]
       assert.is_true(#check(prefix .. 'local value: integer = found') > 0)
       assert.same({}, check(prefix .. 'if found ~= nil then local value: integer = found end'))

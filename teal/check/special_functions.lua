@@ -374,6 +374,20 @@ local function parse_pack_string(node, pat)
 end
 
 local special_functions = {
+   ["coroutine.yield"] = function(self, node, a, b, argdelta)
+      self:record_yields(node, b)
+      return (self:type_check_function_call(node, a, b, argdelta))
+   end,
+   ["coroutine.wrap"] = function(self, node, a, b, argdelta)
+      local body = b.tuple[1] and self:to_structural(b.tuple[1])
+      if body and body.typename == "function" and body.yields then
+         local wrapped = types.shallow_copy_new_type(body)
+         wrapped.rets = types.merge_results(node, body.yields, body.rets, not self.feat_strict_nil)
+         wrapped.yields = nil
+         return (self:type_check_function_call(node, a, b, argdelta, nil, a_type(node, "tuple", { tuple = { wrapped } })))
+      end
+      return (self:type_check_function_call(node, a, b, argdelta))
+   end,
    ["pairs"] = function(self, node, a, b, argdelta)
       if not b.tuple[1] then
          return self:invalid_at(node, "pairs requires an argument")

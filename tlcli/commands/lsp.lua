@@ -2082,12 +2082,15 @@ local function hover(server, document, position)
       local row = document.macro_expansions[token.y]
       local expansion = row and row[token.x]
       if expansion then
-         local code = prettify_macro_expansion(lua_generator.generate(expansion, document.module.env.opts.gen_target, {}))
-         local fence = "```"
-         for run in code:gmatch("`+") do
-            if #run >= #fence then fence = run .. "`" end
+         local generated = lua_generator.generate(expansion, document.module.env.opts.gen_target, {})
+         if generated then
+            local code = prettify_macro_expansion(generated)
+            local fence = "```"
+            for run in code:gmatch("`+") do
+               if #run >= #fence then fence = run .. "`" end
+            end
+            text = text .. "\n\n**Macro expansion**\n\n" .. fence .. "lua\n" .. code .. "\n" .. fence
          end
-         text = text .. "\n\n**Macro expansion**\n\n" .. fence .. "lua\n" .. code .. "\n" .. fence
       end
    end
    return {

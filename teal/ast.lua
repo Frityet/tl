@@ -271,6 +271,7 @@ local parse_typeargs_if_any
 
 
 
+
 local ast = {}
 
 
@@ -1180,6 +1181,9 @@ parse_fns.assignment = function(state, block)
    end
    if node.vars then
       for _, var_node in ipairs(node.vars) do
+         if var_node.optional_chain and #node.vars > 1 then
+            fail(state, block, "optional assignment requires a single target")
+         end
          if var_node.kind == "variable" then
             var_node.is_lvalue = true
          elseif var_node.kind == "op" and var_node.op and (var_node.op.op == "@index" or var_node.op.op == ".") then

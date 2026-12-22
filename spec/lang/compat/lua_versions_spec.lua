@@ -18,31 +18,26 @@ describe("Lua version compatibility", function()
       local x = math.floor(hello(12) / hello(math.floor(hello(12) / 12)))
    ]], "5.1"))
 
-   it("generates compat code for bitwise operators", util.gen([[
+   local function run_bits(code)
+      local tl = require("teal.api.v2")
+      local env = assert(tl.new_env({ defaults = { gen_target = "5.1" } }))
+      local output, result = tl.gen(code, env)
+      assert.same({}, result.syntax_errors)
+      assert.same({}, result.type_errors)
+      local f = assert(loadstring(output))
+      setfenv(f, { math = math })
+      return f()
+   end
 
+   it("generates compat code for bitwise operators", function()
+      assert.equals(2, run_bits("local c = 0xcafebabe; return 2 & (c >> ~4 | 0xff)"))
+   end)
 
-      local c = 0xcafebabe
-      local x = 2 & (c >> ~4 | 0xff)
-   ]], [[
-      local bit32 = bit32; if not bit32 then local p, m = pcall(require, 'bit32'); if p then bit32 = m end end
-
-      local c = 0xcafebabe
-      local x = bit32.band(2, (bit32.bor(bit32.rshift(c, bit32.bnot(4)), 0xff)))
-   ]], "5.1"))
-
-   it("distinguishes unary and binary '~' operators", util.gen([[
-
-
-      local c = 0xcafebabe
-      local x = c ~ 0xff
-      local y = ~c ~ c
-   ]], [[
-      local bit32 = bit32; if not bit32 then local p, m = pcall(require, 'bit32'); if p then bit32 = m end end
-
-      local c = 0xcafebabe
-      local x = bit32.bxor(c, 0xff)
-      local y = bit32.bxor(bit32.bnot(c), c)
-   ]], "5.1"))
+   it("distinguishes unary and binary '~' operators", function()
+      local x, y = run_bits("local c = 0xcafebabe; return c ~ 0xff, ~c ~ c")
+      assert.equals(-889275839, x)
+      assert.equals(-1, y)
+   end)
 
    it("generates compat code for bitwise unary operator metamethods", util.gen([[
 
