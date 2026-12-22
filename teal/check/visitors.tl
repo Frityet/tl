@@ -615,7 +615,8 @@ local function flat_tuple(w: Where, vt: {FirstClassType | TupleType}): TupleType
 
    -- get all arguments except the last...
    for i = 1, n_vals - 1 do
-      rt[i] = untuple(vt[i])
+      local value = untuple(vt[i])
+      rt[i] = value is PackExpansionType and an_unknown(value) or value
    end
 
    local last = vt[n_vals]
@@ -628,7 +629,9 @@ local function flat_tuple(w: Where, vt: {FirstClassType | TupleType}): TupleType
       ret.is_va = last.is_va
       ret.has_pack = last.has_pack
    else
-      rt[n_vals] = vt[n_vals]
+      -- A scalar (e.g. a parenthesized call or a local) cannot expand
+      -- back into the original pack. Its first element may even be nil.
+      rt[n_vals] = last is PackExpansionType and an_unknown(last) or last
    end
 
    return ret

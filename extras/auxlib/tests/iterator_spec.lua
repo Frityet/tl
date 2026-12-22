@@ -245,6 +245,23 @@ return projected, folded
       assert.equals(20, folded)
    end)
 
+   it('sums a projected scalar after a parenthesized map callback', function()
+      local positive, negative = run([[
+local macro (||>)! = require('auxlib.iterator.operators').(||>)!
+local macro (+=>)! = require('auxlib.iterator.operators').(+=>)!
+local function relu(n: number): number
+   return math.max(0, n)
+end
+local function nn(x: number): number
+   const W = {1, 2}
+   return it.array(W) ||> (n -> n * x) +=> relu
+end
+return nn(3), nn(-3)
+]])
+      assert.equals(9, positive)
+      assert.equals(0, negative)
+   end)
+
    it('types sum projections over one and two values', function()
       local squares, products = run([[
 local squares: number = it.array(a):sum(|n| -> n * n)

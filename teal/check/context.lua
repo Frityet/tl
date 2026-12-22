@@ -1374,6 +1374,11 @@ do
                local x = xt[i] or (xs.is_va and xt[n_xs]) or a_type(w, "nil", {})
                local y = yt[i] or (ys.is_va and yt[n_ys])
                if y then
+
+
+                  if mode == "argument" and y.typename == "pack_expansion" and not (x.typename == "pack_expansion") then
+                     y = a_type(y, "unknown", {})
+                  end
                   local iw = wheres and wheres[pos] or w
                   if not self:arg_check(iw, errs, x, y, v, mode, pos) then
                      return nil, errs

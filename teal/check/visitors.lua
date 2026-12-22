@@ -615,7 +615,8 @@ local function flat_tuple(w, vt)
 
 
    for i = 1, n_vals - 1 do
-      rt[i] = untuple(vt[i])
+      local value = untuple(vt[i])
+      rt[i] = value.typename == "pack_expansion" and a_type(value, "unknown", {}) or value
    end
 
    local last = vt[n_vals]
@@ -628,7 +629,9 @@ local function flat_tuple(w, vt)
       ret.is_va = last.is_va
       ret.has_pack = last.has_pack
    else
-      rt[n_vals] = vt[n_vals]
+
+
+      rt[n_vals] = last.typename == "pack_expansion" and a_type(last, "unknown", {}) or last
    end
 
    return ret

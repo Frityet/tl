@@ -1374,6 +1374,11 @@ do
                local x = xt[i] or (xs.is_va and xt[n_xs]) or a_type(w, "nil", {})
                local y = yt[i] or (ys.is_va and yt[n_ys])
                if y then
+                  -- A scalar type parameter captures at most one value,
+                  -- even when supplied by a forwarded pack.
+                  if mode == "argument" and y is PackExpansionType and not x is PackExpansionType then
+                     y = an_unknown(y)
+                  end
                   local iw = wheres and wheres[pos] or w
                   if not self:arg_check(iw, errs, x, y, v, mode, pos) then
                      return nil, errs

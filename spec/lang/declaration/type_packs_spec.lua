@@ -346,3 +346,58 @@ describe("forwarding type packs", function()
       { y = 8, msg = "expected a forwarded type pack" },
    }))
 end)
+
+describe("pack forwarding through nested calls", function()
+   local prelude = [[
+      local function echo<...Us>(...: Us): (Us...) return ... end
+      local function single<T>(x: T): T return x end
+   ]]
+
+   it("preserves the whole pack in the final argument position", util.check(prelude .. [[
+      local function forward<...Ts>(...: Ts): (boolean, Ts...)
+         return echo(true, echo(...))
+      end
+      local ok: boolean = forward()
+      local b, n, s: boolean, integer, string = forward(1, "a")
+      print(ok, b, n, s)
+   ]]))
+
+   it("distinguishes ordinary homogeneous varargs from packs", util.check(prelude .. [[
+      local function repeat_type<T>(...: T): (T...) return ... end
+      local i, j: integer, integer = repeat_type(1, 2)
+      local s, b: string, boolean = echo("x", true)
+      print(i, j, s, b)
+   ]]))
+
+   it("allows truncation when the first type is known", util.check(prelude .. [[
+      local function first<...Ts>(...: Ts): integer
+         return (echo(1, ...))
+      end
+      print(first(), first("x", true))
+   ]]))
+
+   it("does not re-expand a scalar when it passes through a second call", util.check_type_error(prelude .. [[
+      local function parens<...Ts>(...: Ts): (Ts...)
+         return echo((...))
+      end
+      local function call<...Ts>(...: Ts): (Ts...)
+         return echo((echo(...)))
+      end
+      local function stored<...Ts>(...: Ts): (Ts...)
+         local x = ...
+         return echo(x)
+      end
+      local function scalar<...Ts>(...: Ts): (Ts...)
+         return echo(single(...))
+      end
+      local function nonfinal<...Ts>(...: Ts): (Ts...)
+         return echo(..., false)
+      end
+   ]], {
+      { y = 4, msg = "expected a forwarded type pack" },
+      { y = 7, msg = "expected a forwarded type pack" },
+      { y = 11, msg = "expected a forwarded type pack" },
+      { y = 14, msg = "expected a forwarded type pack" },
+      { y = 17, msg = "expected a forwarded type pack" },
+   }))
+end)
