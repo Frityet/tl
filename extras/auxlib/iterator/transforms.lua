@@ -186,7 +186,11 @@ local function chain_next(s)
 end
 
 function Transform.chain(parent, other)
-   local width = parent.width == other.width and parent.width or 0
+
+   local width = 0
+   if getmetatable(parent) == getmetatable(other) and parent.width == other.width then
+      width = parent.width
+   end
    return core.new({ next = chain_next, width = width, parent = parent, other = other })
 end
 

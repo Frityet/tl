@@ -186,7 +186,11 @@ local function chain_next(s: Cursor): any...
 end
 
 function Transform.chain(parent: Cursor, other: Cursor): Cursor
-   local width = parent.width == other.width and parent.width or 0
+   -- Only built-in cursors carry width information. Foreign iterators need just next.
+   local width = 0
+   if getmetatable(parent) == getmetatable(other) and parent.width == other.width then
+      width = parent.width
+   end
    return core.new({next = chain_next, width = width, parent = parent, other = other})
 end
 

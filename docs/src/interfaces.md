@@ -74,6 +74,25 @@ function MyRecord:another_func(n: integer, another: MyRecord)
 end
 ```
 
+A method can also return `self`. The result keeps the type of the receiver,
+including its type arguments, even when the method comes from a parent
+interface.
+
+```teal
+local interface Filterable<T>
+   filter: function(self, function(T): boolean): self
+end
+
+local interface Collection<T> is Filterable<T>
+   count: function(self): integer
+end
+
+local function count_positive(xs: Collection<integer>): integer
+   local positive: Collection<integer> = xs:filter(n -> n > 0)
+   return positive:count()
+end
+```
+
 Records and interfaces can inherit from multiple interfaces,
 as long as their component parts are compatible (that is, as long
 as the parent interfaces don't declare fields with the same name

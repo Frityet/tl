@@ -221,6 +221,128 @@ local s = it.from(pairs(t))
    end)
 end)
 
+describe('iterator interfaces', function()
+   local prefix = [[local it = require('auxlib.iterator')
+]]
+   local function run(source)
+      local result = check(prefix .. source)
+      assert.same({}, result.type_errors)
+      local lua = assert(tl.generate(result.ast, '5.1'))
+      return assert(loadstring(lua))()
+   end
+
+   it('preserves the receiver and each yield type across inherited methods', function()
+      assert.same({1, 'a', 2, 'bb', { [3] = 'ccc' }, 12, 'abbccc'}, {run([[
+local data: {string} = {'a', 'bb', 'ccc'}
+local entries = it.from(ipairs(data))
+local cursor: it.Iterator<integer, string> = entries
+local i, value = cursor:next()
+local step, state, control = entries:iter()
+local j, text = step(state, control)
+local rest: it.Stream<integer, string> = state:filter(|k, v| -> k == #v)
+local collected: it.Collectable<integer, string> = rest
+local summed: it.Summable<integer, string> = it.from(ipairs(data))
+local reduced: it.Reducible<integer, string> = it.from(ipairs(data))
+return i, value, j, text, collected:to_map(), summed:sum(|k, v| -> k + #v),
+   reduced:reduce("", |acc, _, v| -> acc .. v)
+]])})
+   end)
+
+   it('lets another interface extend Stream and use a narrower Iterable parameter', function()
+      local result = check(prefix .. [[
+local interface Tagged is it.Stream<integer, string>
+   tag: string
+end
+local function visit(input: it.Iterable<integer, string>)
+   for k, v in input:iter() do print(k + #v) end
+end
+local function process(input: Tagged): string
+   local kept = input:filter(|k, _| -> k > 0)
+   visit(kept)
+   return kept.tag
+end
+return process
+]])
+      assert.same({}, result.type_errors)
+   end)
+
+   it('accepts a next-only source in chain, zip_with and flat_map', function()
+      assert.same({{3, 2, 1}, {3, 3}, {2, 1}}, {run([[
+local record Countdown is it.Iterator<integer>
+   remaining: integer
+end
+function Countdown:next(): integer | nil
+   local n = self.remaining
+   if n == 0 then return nil end
+   self.remaining = n - 1
+   return n
+end
+Countdown.remaining = 2
+local chained = it.once(3):chain(Countdown):to_array()
+Countdown.remaining = 2
+local zipped = it.range(2):zip_with(Countdown, |i, n| -> i + n):to_array()
+Countdown.remaining = 2
+local flat = it.once(2):flat_map(|_| -> Countdown):to_array()
+return chained, zipped, flat
+]])})
+   end)
+
+   it('does not read private cursor fields on foreign iterators', function()
+      local source = setmetatable({next = function() return nil end}, {
+         __index = function(_, key) error('unexpected access to ' .. key) end,
+      })
+      assert.same({1}, iterator.once(1):chain(source):to_array())
+   end)
+
+   it('dispatches pipeline operators to a collection implementing only filter and reduce', function()
+      assert.equals(6, run([[
+local macro (?>)! = require('auxlib.iterator.operators').(?>)!
+local macro (+=>)! = require('auxlib.iterator.operators').(+=>)!
+local record Batch is it.Filterable<integer>, it.Reducible<integer>
+   data: {integer}
+end
+function Batch:filter(keep: function(integer): boolean): Batch
+   local selected: {integer} = {}
+   for _, n in ipairs(self.data) do
+      if keep(n) then table.insert(selected, n) end
+   end
+   self.data = selected
+   return self
+end
+function Batch:reduce<A>(seed: A, fn: function(A, integer): A): A
+   local acc = seed
+   for _, n in ipairs(self.data) do acc = fn(acc, n) end
+   return acc
+end
+Batch.data = {1, 2, 3}
+local selected: Batch = Batch ?> n -> n > 1
+return selected +=> {1, |acc, n| -> acc * n}
+]]))
+   end)
+
+   it('rejects incompatible yield types, arities and missing methods', function()
+      local entries = [[local data: {string} = {'a', 'b'}
+local s = it.from(ipairs(data))
+]]
+      for _, bad in ipairs({
+         'local wrong: it.Iterator<string, integer> = s',
+         'local wrong: it.Reducible<integer> = s',
+         'local wrong: it.Iterable<integer, number> = s',
+         'local wrong: it.Filterable<string> = s',
+         'local wrong: it.Collectable<integer> = s',
+         'local wrong: it.Summable<integer> = s',
+         'local source: it.Iterator<integer, string> = s; return source:map(tostring)',
+         'return it.range(2):chain(s)',
+         'return it.range(2):zip_with(s, |a, b| -> a + b)',
+         'return s:sum()',
+         'return it.once("x"):sum()',
+      }) do
+         local result = check(prefix .. entries .. bad)
+         assert.is_true(#result.type_errors > 0, bad)
+      end
+   end)
+end)
+
 describe('iterator callback packs', function()
    local prefix = [[
 local it = require('auxlib.iterator')

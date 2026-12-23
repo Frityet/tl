@@ -59,6 +59,35 @@ local terminals = require("auxlib.iterator.terminals")
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 for name, method in pairs(transforms) do core.methods[name] = method end
 for name, method in pairs(terminals) do core.methods[name] = method end
 return sources

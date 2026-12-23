@@ -42,6 +42,62 @@ Teal infers the types of values yielded by wrapped functions. When a coroutine y
 
 Transforming a stream consumes nothing until the result is read. `s:next()` pulls one item, and `for k, v in s:iter() do ... end` iterates from the current position. All derived streams share the upstream cursor. Breaking out of a loop leaves the next item available. To traverse the same items twice, construct a new source or collect them in a table.
 
+## Implementing your own iterators
+
+`iterator.Stream<T, ...Rest>` is an interface. It combines six smaller
+interfaces with stream operations such as `map`, `take` and `find`. A library
+can implement just the operations it supports. The type parameters describe
+one yield in order, so `Iterator<integer, string>` yields an index and a string.
+
+| Interface | Contract |
+| --- | --- |
+| `Iterator<T, ...Rest>` | `next()` pulls one item. A nil first result signals exhaustion. |
+| `Iterable<T, ...Rest>` | `iter()` returns a step function, the receiver as state and nil as the initial control. |
+| `Filterable<T, ...Rest>` | `filter(predicate)` returns the receiver's type, preserving all yield types. |
+| `Reducible<T, ...Rest>` | `reduce(seed, step)` carries an accumulator of the seed's type. |
+| `Collectable<T, ...Rest>` | `to_array()` collects one value per item and `to_map()` collects key/value pairs. |
+| `Summable<T, ...Rest>` | `sum(project)` sums a numeric projection. A stream of single numeric values also supports `sum()`. |
+
+For example, a countdown can participate in a pipeline with just `next()`.
+The same interface works for the second input of `zip_with` and the iterator
+returned by a `flat_map` callback.
+
+````teal
+local iterator = require("auxlib.iterator")
+
+local record Countdown is iterator.Iterator<integer>
+   remaining: integer
+end
+
+function Countdown:next(): integer | nil
+   local n = self.remaining
+   if n == 0 then return nil end
+   self.remaining = n - 1
+   return n
+end
+
+Countdown.remaining = 3
+print(iterator.once(4):chain(Countdown):sum()) -- 10
+````
+
+To start a stream from a custom cursor, wrap its `next` method in a generator,
+as in `iterator.from(function(): integer | nil return Countdown:next() end)`.
+If the library already returns a Lua iterator triple, use
+`iterator.from(collection:iter())`.
+
+Interfaces describe method signatures. Your library supplies the implementations.
+The [pipeline operators](#teal-operators) call methods directly, so a collection
+can run its own optimized loop. For example, a type implementing only
+`Filterable<integer>` and `Reducible<integer>` can use the following pipeline
+after importing `?>` and `+=>`.
+
+````teal
+local total = batch ?> n -> n > 0 +=> {0, |acc, n| -> acc + n}
+````
+
+Operations that change the element type, such as `map`, can declare a result
+specific to the collection.
+
 ## Transformations
 
 | Method | Result |
@@ -49,14 +105,14 @@ Transforming a stream consumes nothing until the result is read. `s:next()` pull
 | `map(f)` | Each result tuple from `f(...)`. A nil first result raises an error. |
 | `filter(p)` | The entire input tuple whenever `p(...)` is true. |
 | `filter_map(f)` | Each result tuple from `f(...)` whose first result is non-nil. |
-| `flat_map(f)` | All items of each stream returned by `f(...)`, in encounter order. |
+| `flat_map(f)` | All items of each iterator returned by `f(...)`, in encounter order. |
 | `tap(f)` | Call `f(...)` on each pulled item and forward the original tuple. |
 | `keys()`, `values()` | Project a pair onto its key or value. Projecting nil into the first slot raises an error. |
 | `enumerate()` | Prefix each item with its 1-based position. |
 | `take(n)`, `drop(n)` | Keep or skip up to `n` items. Taking zero performs zero pulls. |
 | `take_while(p)`, `drop_while(p)` | Keep or skip the leading run that satisfies `p`. Taking consumes the first failing item to discover the boundary. Dropping forwards it. |
-| `chain(other)` | This stream followed by another stream of the same shape. |
-| `zip_with(other, f)` | Combine one value from each stream using `f(left, right)`. Pulls left first, so the last left item can be consumed when the right stream ends. |
+| `chain(other)` | This stream followed by an iterator with the same yield types. |
+| `zip_with(other, f)` | Combine one value from each input using `f(left, right)`. Pulls left first, so the last left item can be consumed when the right stream ends. |
 | `distinct_by(key)` | First item for each key returned by the callback. Retains one set entry per distinct key. |
 | `chunks(n)` | Dense arrays of up to `n` values. The final array can be short. |
 
