@@ -28,6 +28,14 @@ describe('auxlib format interpolation', function()
       assert.equals('Hello Ada', run([[local name = 'Ada'; return format.f!('Hello {name}')]]))
    end)
 
+   it('expands through a different module path and macro alias', function()
+      assert.equals('Total 06', run([[
+local macro render! = require('extras.auxlib.format').f!
+local quantity = 3
+return render!"Total {quantity * 2:02d}"
+]]))
+   end)
+
    for _, case in ipairs({
       {[[return f!""]], ''},
       {[[return f!"Hello"]], 'Hello'},
