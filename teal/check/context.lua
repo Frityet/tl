@@ -1247,6 +1247,15 @@ function Context:report_table_context(node, expected)
    return true
 end
 
+
+
+local function method_receiver(original, resolved)
+   if resolved.typename == "interface" and (original.typename == "nominal" or original.typename == "typevar") then
+      return original
+   end
+   return resolved
+end
+
 local function bind_receiver(t, receiver)
    return (types.map(receiver, t, {
       ["self"] = function(bound, _typ)
@@ -1265,7 +1274,7 @@ function Context:resolve_for_call(func, args, is_method)
          rets = a_vararg(func, { unk }),
       })
    end
-
+   local receiver = func
    func = self:to_structural(func)
 
    if func.typename == "generic" then
@@ -1288,12 +1297,11 @@ function Context:resolve_for_call(func, args, is_method)
       return self:resolve_for_call(func.def, args, is_method)
 
    elseif func.fields and func.meta_fields and func.meta_fields["__call"] then
-      local interface_type = func
-      table.insert(args.tuple, 1, func)
+      receiver = method_receiver(receiver, func)
+      table.insert(args.tuple, 1, receiver)
       func = func.meta_fields["__call"]
       func = self:to_structural(func)
-
-      func = bind_receiver(func, interface_type)
+      func = bind_receiver(func, receiver)
       is_method = true
    end
 
@@ -1918,6 +1926,7 @@ function Context:check_metamethod(node, method_name, a, b, orig_a, orig_b, flipp
 end
 
 function Context:match_record_key(t, rec, key)
+   local receiver = t
    t = self:to_structural(t)
 
    if not self.feat_strict_nil and t.typename == "union" then
@@ -1925,7 +1934,10 @@ function Context:match_record_key(t, rec, key)
       for _, member in ipairs(t.types) do
          if not (member.typename == "nil") then table.insert(members, member) end
       end
-      if #members > 0 then t = self:to_structural(unite(rec, members, true, false)) end
+      if #members > 0 then
+         receiver = unite(rec, members, true, false)
+         t = self:to_structural(receiver)
+      end
    end
 
    if t.typename == "self" then
@@ -1979,12 +1991,8 @@ function Context:match_record_key(t, rec, key)
 
       if t.fields[key] then
          local ft = t.fields[key]
-         if ft.typename == "function" then
-            ft = types.map(nil, ft, {
-               ["self"] = function(_, _typ)
-                  return t, true
-               end,
-            })
+         if ft.typename == "function" or (t.typename == "interface" and (ft.typename == "generic" or ft.typename == "poly")) then
+            return bind_receiver(ft, method_receiver(receiver, t))
          end
          return ft
       end

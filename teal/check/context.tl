@@ -1247,6 +1247,15 @@ function Context:report_table_context(node: Node, expected: Type): boolean
    return true
 end
 
+-- Look up the method on the structural type, but keep the receiver's
+-- type arguments when substituting self in an interface signature.
+local function method_receiver(original: Type, resolved: RecordLikeType): Type
+   if resolved is InterfaceType and (original is NominalType or original is TypeVarType) then
+      return original
+   end
+   return resolved
+end
+
 local function bind_receiver(t: Type, receiver: Type): Type
    return (types.map(receiver, t, {
       ["self"] = function(bound: Type, _typ: SelfType): Type, boolean
@@ -1265,7 +1274,7 @@ function Context:resolve_for_call(func: Type, args: TupleType, is_method: boolea
          rets = a_vararg(func, { unk })
       })
    end
-   -- unwrap if tuple, resolve if nominal
+   local receiver = func
    func = self:to_structural(func)
 
    if func is GenericType then
@@ -1288,12 +1297,11 @@ function Context:resolve_for_call(func: Type, args: TupleType, is_method: boolea
       return self:resolve_for_call(func.def, args, is_method)
    -- resolve if metatable
    elseif func is RecordLikeType and func.meta_fields and func.meta_fields["__call"] then
-      local interface_type = func  -- save the interface/record type for self resolution
-      table.insert(args.tuple, 1, func)
+      receiver = method_receiver(receiver, func)
+      table.insert(args.tuple, 1, receiver)
       func = func.meta_fields["__call"]
       func = self:to_structural(func)
-      -- resolve 'self' in return type to the interface type, not the caller
-      func = bind_receiver(func, interface_type)
+      func = bind_receiver(func, receiver)
       is_method = true
    end
 
@@ -1918,6 +1926,7 @@ function Context:check_metamethod(node: Node, method_name: string, a: Type, b: T
 end
 
 function Context:match_record_key(t: Type, rec: Node, key: string): Type, string
+   local receiver = t
    t = self:to_structural(t)
 
    if not self.feat_strict_nil and t is UnionType then
@@ -1925,7 +1934,10 @@ function Context:match_record_key(t: Type, rec: Node, key: string): Type, string
       for _, member in ipairs(t.types) do
          if not member is NilType then table.insert(members, member) end
       end
-      if #members > 0 then t = self:to_structural(unite(rec, members, true, false)) end
+      if #members > 0 then
+         receiver = unite(rec, members, true, false)
+         t = self:to_structural(receiver)
+      end
    end
 
    if t is SelfType then
@@ -1979,12 +1991,8 @@ function Context:match_record_key(t: Type, rec: Node, key: string): Type, string
 
       if t.fields[key] then
          local ft = t.fields[key]
-         if ft is FunctionType then
-            ft = types.map(nil, ft, {
-               ["self"] = function(_: nil, _typ: SelfType): Type, boolean
-                  return t, true
-               end,
-            })
+         if ft is FunctionType or (t is InterfaceType and (ft is GenericType or ft is PolyType)) then
+            return bind_receiver(ft, method_receiver(receiver, t))
          end
          return ft
       end

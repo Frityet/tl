@@ -2511,7 +2511,7 @@ visit_node.cbs = {
                return an_unknown(node)
             end
 
-            local t, e = self:match_record_key(ra, node.e1, node.e2.conststr or node.e2.tk)
+            local t, e = self:match_record_key(ua, node.e1, node.e2.conststr or node.e2.tk)
             if not t then
                return self.errs:invalid_at(node.e2, e, ua)
             end
