@@ -562,12 +562,6 @@ local function compile_macro(mb, filename, read_lang, env, errs)
       end
    end
 
-   if mb[BLOCK_INDEXES.LOCAL_MACRO.INTERPOLATION] then
-      env.macros[macro_key] = require("teal.interpolation").expand
-      env.signatures[macro_key] = sig
-      return
-   end
-
    local cache_key = filename .. "\0" .. read_lang .. "\0" .. macro_key .. "\0" ..
    tostring(mb.y) .. ":" .. tostring(mb.x)
    local cached = compiled_macros[cache_key]

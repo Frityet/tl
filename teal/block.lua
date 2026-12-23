@@ -242,7 +242,6 @@ local BLOCK_INDEXES = {
       IMPORT_ALIAS = 7,
       TARGET = 8,
       OPERATOR = 9,
-      INTERPOLATION = 10,
    },
    LOCAL_MACROEXP = {
       NAME = 1,
