@@ -6,10 +6,10 @@ local function compile(source)
    local ast, errors = tl.parse(prefix .. source, 'format-fixture.tl')
    return ast, errors
 end
-local function run(source)
+local function run(source, compat)
    local ast, errors = compile(source)
    assert.same({}, errors)
-   local checked = tl.check(ast, 'format-fixture.tl', {gen_target = '5.1', gen_compat = 'off', feat_strict_nil = 'on'})
+   local checked = tl.check(ast, 'format-fixture.tl', {gen_target = '5.1', gen_compat = compat or 'off', feat_strict_nil = 'on'})
    assert.same({}, checked.type_errors)
    local output, err = tl.generate(checked.ast, '5.1')
    assert.is_nil(err)
@@ -26,6 +26,14 @@ describe('auxlib format interpolation', function()
    it('interpolates local variables with the short string-call spelling', function()
       assert.equals('Hello Ada', run([[local name = 'Ada'; return f!"Hello {name}"]]))
       assert.equals('Hello Ada', run([[local name = 'Ada'; return format.f!('Hello {name}')]]))
+   end)
+
+   it('expands through a different module path and macro alias', function()
+      assert.equals('Total 06', run([[
+local macro render! = require('extras.auxlib.format').f!
+local quantity = 3
+return render!"Total {quantity * 2:02d}"
+]]))
    end)
 
    for _, case in ipairs({
@@ -56,6 +64,40 @@ raw\n]=]]====], 'Hello Ada\nraw\\n'},
          assert.equals(case[2], run(case[1]))
       end)
    end
+
+   it('applies Lua precedence and associativity to scalar expressions', function()
+      assert.equals('7 9 5 512 -4 0.25 2', run([[
+local a, b = 1, 2
+return f!"{a + b * 3} {(a + b) * 3} {8 - 2 - a} {2 ^ 3 ^ 2} {-2 ^ 2} {2 ^ -2} {- -b}"
+]]))
+      assert.equals('nil true a:b 15.5', run([[
+return f!"{nil} {not false and 1 < 2 or false} {'a:' .. 'b'} {0xA + .5 + 5e0:.1f}"
+]]))
+   end)
+
+   it('uses the target compatibility rules for integer division and bitwise operators', function()
+      assert.equals('3 9 6 2', run([[return f!"{7 // 2} {1 | 2 << 2} {~1 & 7} {(6 ~ 2) >> 1}"]], 'optional'))
+   end)
+
+   it('allows operators in indexes, calls, and method calls before a format code', function()
+      assert.equals('07:3', run([[
+local record Counter end
+function Counter:add(a: integer, b: integer): integer return a + b end
+local values = {1, 2, 3}
+local i = 1
+local function fn(x: integer): integer return x * 2 end
+return f!"{Counter:add((fn)(values[i + 1]), #values):02d}:{values[#values]}"
+]]))
+   end)
+
+   it('short circuits logical expressions inside arguments', function()
+      assert.equals('yes', run([[
+local function fail(): string error("unreachable") end
+local function echo(s: string): string return s end
+local a = "yes"
+return f!"{echo(a or fail())}"
+]]))
+   end)
 
    it('supports method calls and a format separator after the call', function()
       assert.equals('3.00', run([[
@@ -169,15 +211,22 @@ end]])
       {[[return f!"{value:*d}"]], 'invalid format specifier'},
       {[[return f!"{value:100d}"]], 'width and precision'},
       {[[return f!"{value:.100f}"]], 'width and precision'},
-      {[[return f!"{1}"]], 'expected a name'},
-      {[[return f!"{nil}"]], 'expected a name'},
-      {[[return f!"{(fn)()}"]], 'expected a name'},
-      {[[return f!"{a, b}"]], 'expected a name, access, or call'},
-      {[[return f!"{a; error('not executed')}"]], 'expected a name, access, or call'},
-      {[[return f!"{a + b}"]], 'expected a name, access, or call'},
-      {[[return f!"{a?.value}"]], 'expected a name, access, or call'},
-      {[[return f!"{a[i + 1]}"]], "expected ']'"},
-      {[[return f!"{fn(a or b)}"]], "expected ')'"},
+      {[[return f!"{a, b}"]], "unexpected ','"},
+      {[[return f!"{a; error('not executed')}"]], "unexpected ';'"},
+      {[[return f!"{a = b}"]], "unexpected '='"},
+      {[[return f!"{a?.value}"]], "unexpected '?'"},
+      {[[return f!"{a as string}"]], "unexpected 'as'"},
+      {[[return f!"{a is string}"]], "unexpected 'is'"},
+      {[[return f!"{a ?? b}"]], "unexpected '?'"},
+      {[[return f!"{other!(x)}"]], "unexpected '!'"},
+      {[[return f!"{fn({1, 2})}"]], 'expected an expression'},
+      {[[return f!"{(function() return 1 end)()}"]], 'expected an expression'},
+      {[[return f!"{a[if]}"]], 'expected an expression'},
+      {[[return f!"{a + }"]], 'expected an expression'},
+      {[[return f!"{a -- comment}"]], 'comments are not allowed'},
+      {[[return f!"{fn(1,)}"]], 'expected an expression'},
+      {[[return f!"{a.end}"]], 'expected a name'},
+      {[[return f!"{0x}"]], 'invalid number'},
       {[====[return f![[{'unterminated}]] ]====], 'unterminated string'},
    }) do
       it('rejects ' .. case[1], function() rejects(case[1], case[2]) end)

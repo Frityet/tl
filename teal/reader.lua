@@ -1182,10 +1182,6 @@ local function import_module_macros(ps, alias, module_name)
             kind = "identifier",
          }, node_mt)
 
-
-         if module_name:gsub("/", ".") == "auxlib.format" and exp.key == "f" then
-            imported_decl[BLOCK_INDEXES.LOCAL_MACRO.INTERPOLATION] = imported_decl[BLOCK_INDEXES.LOCAL_MACRO.NAME]
-         end
          table.insert(ps.imported_macro_decls, imported_decl)
       end
    end
